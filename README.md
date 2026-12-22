@@ -41,7 +41,7 @@ A `datasource` property selects which Prometheus datasource to query, matched by
 Configure the connection under **Settings -> Grafana Metrics**:
 
 - **Grafana URL** - the base URL of your Grafana instance, for example `https://grafana.example.com`. HTTPS is required; plain HTTP is only accepted for `localhost`.
-- **Grafana token** - a Grafana service account token. It is stored in Obsidian's secret storage (backed by the operating system keychain), never in the plugin's `data.json` or in your vault.
+- **Grafana token** - select the Obsidian secret that holds a Grafana service account token. The plugin stores only the secret's ID; the token itself stays in Obsidian's secret storage (backed by the operating system keychain), never in the plugin's `data.json` or in your vault.
 
 The plugin talks to your Grafana server over the network and, being a desktop-only plugin, only works in the desktop app.
 

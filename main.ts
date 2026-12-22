@@ -20,6 +20,7 @@ import {
 interface SystemMonitorSettings {
 	refreshInterval: number;
 	grafanaUrl: string;
+	tokenSecretId: string;
 }
 
 interface GrafanaMetricsSettings {
@@ -54,7 +55,7 @@ interface MetricSnapshot {
 }
 
 const DEFAULT_MONITOR_REFRESH = 30;
-const SECRET_TOKEN_ID = "grafana-metrics-token";
+const LEGACY_SECRET_TOKEN_ID = "grafana-metrics-token";
 const REQUEST_TIMEOUT_MS = 15000;
 const PROMQL_PREFIX = "promql:";
 const HOST_PLACEHOLDER = "$host";
@@ -287,6 +288,7 @@ export default class GrafanaMetricsPlugin extends Plugin {
 		monitor: {
 			refreshInterval: DEFAULT_MONITOR_REFRESH,
 			grafanaUrl: "",
+			tokenSecretId: "",
 		},
 		metricStyles: Object.create(null) as Record<string, MetricStyle>,
 	};
@@ -391,9 +393,38 @@ export default class GrafanaMetricsPlugin extends Plugin {
 				refreshInterval:
 					Number.isFinite(interval) && interval > 0 ? interval : DEFAULT_MONITOR_REFRESH,
 				grafanaUrl: typeof savedMonitor?.grafanaUrl === "string" ? savedMonitor.grafanaUrl : "",
+				tokenSecretId:
+					typeof savedMonitor?.tokenSecretId === "string"
+						? savedMonitor.tokenSecretId.trim()
+						: "",
 			},
 			metricStyles,
 		};
+		if (!this.settings.monitor.tokenSecretId) await this.migrateTokenSecretId();
+	}
+
+	// Earlier versions stored the token under a fixed secret ID, and the settings
+	// control could store the secret's ID as if it were the token itself. Recover
+	// the secret ID so existing installs keep working after the upgrade.
+	private async migrateTokenSecretId(): Promise<void> {
+		const storage = this.app.secretStorage;
+		const secretIds = storage.listSecrets();
+		const legacyValue = storage.getSecret(LEGACY_SECRET_TOKEN_ID);
+		const legacyReference = legacyValue?.trim() ?? "";
+		let secretId = "";
+		if (legacyReference && secretIds.includes(legacyReference)) {
+			secretId = legacyReference;
+		} else if (legacyValue) {
+			secretId = LEGACY_SECRET_TOKEN_ID;
+		} else {
+			const grafanaSecrets = secretIds.filter(
+				(id) => id.toLocaleLowerCase().includes("grafana") && storage.getSecret(id),
+			);
+			if (grafanaSecrets.length === 1) secretId = grafanaSecrets[0];
+		}
+		if (!secretId) return;
+		this.settings.monitor.tokenSecretId = secretId;
+		await this.saveData(this.settings);
 	}
 
 	async saveSettings(): Promise<void> {
@@ -743,8 +774,12 @@ export default class GrafanaMetricsPlugin extends Plugin {
 		host.appendChild(chip);
 	}
 
+	private tokenSecretId(): string {
+		return this.settings.monitor.tokenSecretId.trim() || LEGACY_SECRET_TOKEN_ID;
+	}
+
 	private grafanaToken(): string {
-		const token = this.app.secretStorage.getSecret(SECRET_TOKEN_ID);
+		const token = this.app.secretStorage.getSecret(this.tokenSecretId());
 		if (!token) {
 			throw new Error("Set a Grafana token in the plugin settings");
 		}
@@ -1048,7 +1083,7 @@ class GrafanaMetricsSettingTab extends PluginSettingTab {
 			},
 			{
 				name: "Grafana token",
-				desc: "Service account token, stored securely in Obsidian's secret storage.",
+				desc: "Service account token. Select the secret that holds it; the token itself stays in Obsidian's secret storage.",
 				aliases: ["token", "secret", "api key", "credential"],
 				control: {
 					type: "secret",
@@ -1069,7 +1104,7 @@ class GrafanaMetricsSettingTab extends PluginSettingTab {
 	getControlValue(key: string): unknown {
 		if (key === "refreshInterval") return this.plugin.settings.monitor.refreshInterval;
 		if (key === "grafanaUrl") return this.plugin.settings.monitor.grafanaUrl;
-		if (key === "grafanaToken") return this.plugin.app.secretStorage.getSecret(SECRET_TOKEN_ID) ?? "";
+		if (key === "grafanaToken") return this.plugin.settings.monitor.tokenSecretId;
 		return undefined;
 	}
 
@@ -1081,9 +1116,8 @@ class GrafanaMetricsSettingTab extends PluginSettingTab {
 		} else if (key === "grafanaUrl") {
 			this.plugin.settings.monitor.grafanaUrl = String(value).trim();
 		} else if (key === "grafanaToken") {
-			const token = String(value).trim();
-			if (token) this.plugin.app.secretStorage.setSecret(SECRET_TOKEN_ID, token);
-			else this.plugin.app.secretStorage.setSecret(SECRET_TOKEN_ID, "");
+			this.plugin.settings.monitor.tokenSecretId =
+				typeof value === "string" ? value.trim() : "";
 		} else {
 			return;
 		}
