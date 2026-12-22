@@ -17,9 +17,11 @@ import {
 	setIcon,
 } from "obsidian";
 import {
+	applyTemplateVariables,
 	DATASOURCE_PATTERN,
 	EXPRESSION_SEPARATOR,
 	matchMetricQuery,
+	validateExpressionStructure,
 	type MetricQuery,
 } from "./metric-query";
 import {
@@ -284,14 +286,6 @@ function aggregateSeries(series: number[][], aggregation: string): number[] {
 	return aggregated;
 }
 
-function applyTemplateVariables(expression: string, variables: Record<string, string>): string {
-	return expression.replace(/\$(\$|[A-Za-z_][A-Za-z0-9_]*)/g, (match, name: string) => {
-		if (name === "$") return "$";
-		const value = variables[name] ?? variables[name.toLocaleLowerCase()];
-		return value === undefined ? match : value;
-	});
-}
-
 function parseNumber(value: unknown): number | null {
 	if (value === null || value === undefined || typeof value === "boolean" || value === "") {
 		return null;
@@ -367,6 +361,7 @@ export default class GrafanaMetricsPlugin extends Plugin {
 	private activeRequests = 0;
 	private requestQueue: Array<() => void> = [];
 	private alertRulesCache: { rules: GrafanaAlertRule[]; expiresAt: number } | null = null;
+	private validationCache = new Map<string, { error: string; expiresAt: number }>();
 
 	async onload(): Promise<void> {
 		await this.loadSettings();
@@ -390,7 +385,7 @@ export default class GrafanaMetricsPlugin extends Plugin {
 				if (!propertyEl || !propertyName) return;
 				const file = this.getFileForElement(propertyEl);
 				if (!file) return;
-				if (!matchMetricQuery(this.getPropertyValue(file, propertyName))) return;
+				if (!this.metricQuery(file, propertyName, this.getPropertyValue(file, propertyName))) return;
 				event.preventDefault();
 				event.stopPropagation();
 				this.openMetricContextMenu(event, propertyName);
@@ -496,6 +491,7 @@ export default class GrafanaMetricsPlugin extends Plugin {
 	async saveSettings(): Promise<void> {
 		this.metricCache.clear();
 		this.alertRulesCache = null;
+		this.validationCache.clear();
 		this.startMetricTimer();
 		await this.saveData(this.settings);
 		this.refreshMetrics();
@@ -585,6 +581,37 @@ export default class GrafanaMetricsPlugin extends Plugin {
 		}
 	}
 
+	private async validateExpression(uid: string, expression: string): Promise<void> {
+		const structureError = validateExpressionStructure(expression);
+		if (structureError) throw new Error(`Invalid PromQL: ${structureError}`);
+		const cacheKey = `${uid}\n${expression}`;
+		const cached = this.validationCache.get(cacheKey);
+		if (cached && cached.expiresAt > Date.now()) {
+			if (cached.error) throw new Error(cached.error);
+			return;
+		}
+		let error = "";
+		try {
+			await this.grafanaRequest(
+				"GET",
+				`/api/datasources/proxy/uid/${encodeURIComponent(uid)}/api/v1/format_query?query=${encodeURIComponent(expression)}`,
+			);
+		} catch (validationError) {
+			const message = validationError instanceof Error
+				? validationError.message
+				: "PromQL validation failed";
+			// Validation is best effort: only a 400 means Prometheus rejected the
+			// expression. Missing endpoints, URL limits, and network errors fall back
+			// to Grafana's own error when the query runs.
+			if (/HTTP 400/.test(message)) error = `Invalid PromQL: ${message}`;
+		}
+		this.validationCache.set(cacheKey, {
+			error,
+			expiresAt: Date.now() + this.metricRefreshSeconds() * 1000,
+		});
+		if (error) throw new Error(error);
+	}
+
 	private async alertStateFor(expression: string): Promise<string> {
 		try {
 			const rules = await this.loadAlertRules();
@@ -666,7 +693,7 @@ export default class GrafanaMetricsPlugin extends Plugin {
 			if (!valueEl) return;
 			const file = this.getFileForElement(propertyEl);
 			const rawValue = file ? this.getPropertyValue(file, propertyKey) : "";
-			const metricQuery = matchMetricQuery(rawValue);
+			const metricQuery = file ? this.metricQuery(file, propertyKey, rawValue) : null;
 			if (metricQuery) {
 				if (file) this.renderMetric(valueEl, file, propertyKey, metricQuery);
 				else this.renderUnavailableMetric(valueEl, "Open a note to view live metrics.");
@@ -690,7 +717,9 @@ export default class GrafanaMetricsPlugin extends Plugin {
 						: propertyId;
 				const file = this.getFileForBaseCell(cell);
 				const rawValue = file && propertyName ? this.getPropertyValue(file, propertyName) : "";
-				const metricQuery = matchMetricQuery(rawValue);
+				const metricQuery = file && propertyName
+					? this.metricQuery(file, propertyName, rawValue)
+					: null;
 				if (metricQuery && file) {
 					this.renderMetric(cell, file, propertyName, metricQuery);
 					return;
@@ -786,6 +815,19 @@ export default class GrafanaMetricsPlugin extends Plugin {
 		if (!frontmatter) return "";
 		const key = findKey(frontmatter, fieldName);
 		return key ? displayValue(frontmatter[key]) : "";
+	}
+
+	private metricQuery(file: TFile, propertyName: string, rawValue: string): MetricQuery | null {
+		const frontmatter =
+			this.app.metadataCache.getFileCache(file)?.frontmatter ?? {};
+		const options = ["promql-options", "metric-options", `${propertyName}-options`]
+			.map((name) => {
+				const key = findKey(frontmatter, name);
+				return key ? displayValue(frontmatter[key]).trim() : "";
+			})
+			.filter(Boolean)
+			.join("|");
+		return matchMetricQuery(rawValue, options);
 	}
 
 	private metricStyle(propertyName: string): MetricStyle {
@@ -938,7 +980,7 @@ export default class GrafanaMetricsPlugin extends Plugin {
 			const path = host.dataset.notePath ?? "";
 			const file = path ? this.app.vault.getAbstractFileByPath(path) : null;
 			const query = file instanceof TFile && property
-				? matchMetricQuery(this.getPropertyValue(file, property))
+				? this.metricQuery(file, property, this.getPropertyValue(file, property))
 				: null;
 			if (!query || !(file instanceof TFile)) {
 				valueEl.classList.remove("fd-has-metric");
@@ -1219,6 +1261,7 @@ export default class GrafanaMetricsPlugin extends Plugin {
 				refId: String.fromCharCode(65 + index),
 				expression: applyTemplateVariables(expression, target.variables),
 			}));
+			for (const item of queries) await this.validateExpression(uid, item.expression);
 			const body = {
 				from: range ? `now-${range}` : "now-5m",
 				to: "now",
