@@ -81,3 +81,25 @@ npm run build
 ```
 
 Use `npm run dev` while developing to rebuild on changes. The distributable plugin consists of `manifest.json`, `main.js`, and `styles.css`.
+
+## Project structure
+
+```text
+src/
+  main.ts              Plugin entry point and metric controller
+  settings.ts          Settings types, defaults, and normalization
+  types.ts             Shared runtime types and constants
+  lib/
+    dom.ts             DOM and frontmatter helpers
+    format.ts          Metric value formatting and aggregation
+    grafana.ts         Grafana request helpers
+    metric-query.ts    promql: property parsing and validation
+    metric-style.ts    Metric style normalization
+    token-secret.ts    Secret storage migration helpers
+  ui/
+    metric-style-modal.ts
+    settings-import-modal.ts
+    settings-tab.ts
+tests/                 Node test runner suites
+main.js                Generated bundle (do not edit by hand)
+```

@@ -10,5 +10,5 @@
     "rootDir": ".",
     "types": ["node"]
   },
-  "include": ["tests/**/*.ts", "metric-query.ts", "metric-style.ts", "token-secret.ts"]
+  "include": ["tests/**/*.ts", "src/lib/**/*.ts"]
 }
