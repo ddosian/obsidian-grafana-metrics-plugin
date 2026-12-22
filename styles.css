@@ -21,14 +21,16 @@
 }
 
 /* System monitor properties */
-.metadata-property-value.fd-has-metric:has(> .fd-metric-host) > :not(.fd-metric-host),
-.bases-table-cell.fd-has-metric:has(> .fd-metric-host) > :not(.fd-metric-host) {
-	display: none !important;
-}
-
+/* Hide the original value next to the metric chip: the chip host is the only
+   visible child, so sibling content inside the value element is collapsed. */
 .metadata-property-value.fd-has-metric,
 .bases-table-cell.fd-has-metric {
 	min-width: 0;
+}
+
+.metadata-property-value.fd-has-metric > :not(.fd-metric-host),
+.bases-table-cell.fd-has-metric > :not(.fd-metric-host) {
+	display: none;
 }
 
 .fd-metric-host {
@@ -43,8 +45,8 @@
 .bases-table-cell .fd-metric-host {
 	width: 100%;
 	height: 100%;
-	margin: 0 !important;
-	padding: 0 !important;
+	margin: 0;
+	padding: 0;
 }
 
 .fd-metric {

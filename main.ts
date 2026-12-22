@@ -10,10 +10,14 @@ import {
 	Plugin,
 	PluginSettingTab,
 	requestUrl,
+	requireApiVersion,
 	Setting,
+	SettingDefinitionItem,
 	TFile,
 	setIcon,
 } from "obsidian";
+import { homedir } from "os";
+import { promises as fsPromises } from "fs";
 
 interface SystemMonitorSettings {
 	refreshInterval: number;
@@ -95,8 +99,6 @@ const CATPPUCCIN_MOCHA_COLORS = [
 	{ name: "Crust", value: "#11111b" },
 ] as const;
 
-const DARK_TEXT_COLOR = "#1e1e2e";
-const LIGHT_TEXT_COLOR = "#cdd6f4";
 const DEFAULT_BACKGROUND_COLOR = "#45475a";
 const CUSTOM_COLOR_VALUE = "__custom";
 
@@ -113,8 +115,6 @@ interface BasesTableView {
 	getCellFromDom?: (element: Element) => BasesTableCell | null;
 }
 
-let idCounter = 0;
-
 function findKey(object: Record<string, unknown>, requestedKey: string): string | undefined {
 	if (Object.prototype.hasOwnProperty.call(object, requestedKey)) return requestedKey;
 	const normalized = requestedKey.toLocaleLowerCase();
@@ -124,7 +124,9 @@ function findKey(object: Record<string, unknown>, requestedKey: string): string 
 function displayValue(value: unknown): string {
 	if (value === null || value === undefined) return "";
 	if (Array.isArray(value)) return value.length > 0 ? String(value[0]) : "";
-	return String(value);
+	if (typeof value === "object") return JSON.stringify(value);
+	if (typeof value === "string" || typeof value === "number" || typeof value === "bigint") return String(value);
+	return JSON.stringify(value) ?? "";
 }
 
 
@@ -292,28 +294,22 @@ function credentialPath(raw: string): string {
 	if (!value) return DEFAULT_CREDENTIAL_FILE;
 	if (value === "~" || value === "~/") return DEFAULT_CREDENTIAL_FILE;
 	if (value.startsWith("~/") || value.startsWith("~\\")) {
-		const home = (require("os") as { homedir(): string }).homedir();
+		const home = homedir();
 		return `${home}/${value.slice(2)}`;
 	}
 	return value;
 }
 
 async function readCredentialFile(filePath: string): Promise<string> {
-	const nodeFs = require("fs") as {
-		promises: { readFile(path: string, encoding: string): Promise<string> };
-	};
-	return nodeFs.promises.readFile(filePath, "utf8");
+	return fsPromises.readFile(filePath, "utf8");
 }
 
 function getHomelabBridge(app: App): GrafanaBridge | null {
 	const plugins = (app as unknown as {
-		plugins?: { plugins?: Record<string, unknown> };
+		plugins?: { plugins?: Record<string, GrafanaBridge> };
 	}).plugins?.plugins;
-	const candidate = plugins?.["homelab-monitor"];
-	if (!candidate) return null;
-	return candidate as GrafanaBridge;
+	return plugins?.["homelab-monitor"] ?? null;
 }
-
 export default class GrafanaMetricsPlugin extends Plugin {
 	settings: GrafanaMetricsSettings = {
 		monitor: {
@@ -339,12 +335,12 @@ export default class GrafanaMetricsPlugin extends Plugin {
 		this.startMetricTimer();
 		this.addCommand({
 			id: "refresh-metrics",
-			name: "Refresh Grafana metrics",
+			name: "Refresh metrics",
 			callback: () => this.refreshAllMetrics(),
 		});
 
 		this.registerDomEvent(
-			document,
+			activeDocument,
 			"contextmenu",
 			(event) => {
 				const target = event.target;
@@ -363,7 +359,7 @@ export default class GrafanaMetricsPlugin extends Plugin {
 		);
 
 		this.registerDomEvent(
-			document,
+			activeDocument,
 			"scroll",
 			(event) => {
 				const target = event.target;
@@ -386,7 +382,7 @@ export default class GrafanaMetricsPlugin extends Plugin {
 		this.mutationObserver = new MutationObserver((mutations) => {
 			if (this.mutationsContainMetrics(mutations)) this.scheduleRefresh(0);
 		});
-		this.mutationObserver.observe(document.body, { childList: true, subtree: true });
+		this.mutationObserver.observe(activeDocument.body, { childList: true, subtree: true });
 		this.register(() => this.mutationObserver?.disconnect());
 
 		this.app.workspace.onLayoutReady(() => this.refreshMetrics());
@@ -397,19 +393,19 @@ export default class GrafanaMetricsPlugin extends Plugin {
 		if (this.metricRefreshTimer !== null) window.clearInterval(this.metricRefreshTimer);
 		this.metricCache.clear();
 		this.metricPending.clear();
-		document
+		activeDocument
 			.querySelectorAll<HTMLElement>(".metadata-property-value.fd-has-metric, .bases-table-cell.fd-has-metric")
 			.forEach((el) => {
 				el.classList.remove("fd-has-metric");
 			});
-		document.querySelectorAll(".fd-metric-host").forEach((el) => el.remove());
+		activeDocument.querySelectorAll(".fd-metric-host").forEach((el) => el.remove());
 	}
 
 	async loadSettings(): Promise<void> {
 		const saved = (await this.loadData()) as Partial<GrafanaMetricsSettings> | null;
-		const savedMonitor = saved?.monitor as Partial<SystemMonitorSettings> | undefined;
+		const savedMonitor = saved?.monitor;
 		const interval = Number(savedMonitor?.refreshInterval);
-		const metricStyles: Record<string, MetricStyle> = Object.create(null);
+		const metricStyles = Object.create(null) as Record<string, MetricStyle>;
 		const savedStyles = saved?.metricStyles as Record<string, Partial<MetricStyle>> | undefined;
 		if (savedStyles && typeof savedStyles === "object") {
 			for (const [name, style] of Object.entries(savedStyles)) {
@@ -444,11 +440,11 @@ export default class GrafanaMetricsPlugin extends Plugin {
 
 	private mutationsContainMetrics(mutations: MutationRecord[]): boolean {
 		for (const mutation of mutations) {
-			const target = mutation.target instanceof Element ? mutation.target : null;
+			const target: Element | null = mutation.target.instanceOf(Element) ? mutation.target : null;
 			if (target?.closest(".fd-metric-host, .fd-dropdown-host")) continue;
 			if (target?.closest(".bases-table-container")) return true;
 			for (const node of Array.from(mutation.addedNodes)) {
-				if (!(node instanceof Element) || node.closest(".fd-metric-host, .fd-dropdown-host")) continue;
+				if (!node.instanceOf(Element) || node.closest(".fd-metric-host, .fd-dropdown-host")) continue;
 				if (
 					node.matches(
 						".metadata-property, .metadata-container, .markdown-source-view, .markdown-reading-view, .bases-view, .bases-td, .bases-rendered-value",
@@ -470,7 +466,7 @@ export default class GrafanaMetricsPlugin extends Plugin {
 	}
 
 	refreshMetrics(): void {
-		document.querySelectorAll<HTMLElement>(".metadata-property[data-property-key]").forEach((propertyEl) => {
+		activeDocument.querySelectorAll<HTMLElement>(".metadata-property[data-property-key]").forEach((propertyEl) => {
 			const propertyKey = propertyEl.dataset.propertyKey ?? "";
 			const valueEl = propertyEl.querySelector<HTMLElement>(".metadata-property-value");
 			if (!valueEl) return;
@@ -489,7 +485,7 @@ export default class GrafanaMetricsPlugin extends Plugin {
 	}
 
 	private refreshBaseMetrics(): void {
-		document
+		activeDocument
 			.querySelectorAll<HTMLElement>(".bases-td[data-property] > .bases-table-cell")
 			.forEach((cell) => {
 				const propertyId = cell.parentElement?.dataset.property ?? "";
@@ -591,9 +587,8 @@ export default class GrafanaMetricsPlugin extends Plugin {
 	}
 
 	private getPropertyValue(file: TFile, fieldName: string): string {
-		const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter as
-			| Record<string, unknown>
-			| undefined;
+		const frontmatter: Record<string, unknown> | undefined =
+			this.app.metadataCache.getFileCache(file)?.frontmatter;
 		if (!frontmatter) return "";
 		const key = findKey(frontmatter, fieldName);
 		return key ? displayValue(frontmatter[key]) : "";
@@ -621,7 +616,7 @@ export default class GrafanaMetricsPlugin extends Plugin {
 
 	private metricTarget(file: TFile): MetricTarget {
 		const frontmatter =
-			(this.app.metadataCache.getFileCache(file)?.frontmatter as Record<string, unknown> | undefined) ?? {};
+			this.app.metadataCache.getFileCache(file)?.frontmatter ?? {};
 		// The note name is the node_exporter host, matching monitor blocks.
 		const host = file.basename
 			.toLocaleLowerCase()
@@ -661,7 +656,7 @@ export default class GrafanaMetricsPlugin extends Plugin {
 	}
 
 	private refreshMetricWidgets(): void {
-		document.querySelectorAll<HTMLElement>(".fd-metric-host[data-metric-property]").forEach((host) => {
+		activeDocument.querySelectorAll<HTMLElement>(".fd-metric-host[data-metric-property]").forEach((host) => {
 			if (!host.isConnected) return;
 			const valueEl = host.parentElement;
 			if (!valueEl) return;
@@ -684,9 +679,7 @@ export default class GrafanaMetricsPlugin extends Plugin {
 		valueEl.classList.add("fd-has-metric");
 		let host = valueEl.querySelector<HTMLElement>(":scope > .fd-metric-host");
 		if (!host) {
-			host = document.createElement("div");
-			host.className = "fd-metric-host";
-			valueEl.appendChild(host);
+			host = valueEl.createDiv({ cls: "fd-metric-host" });
 		}
 		this.paintMetric(host, "metric", null, null, "error", message);
 	}
@@ -695,9 +688,7 @@ export default class GrafanaMetricsPlugin extends Plugin {
 		valueEl.classList.add("fd-has-metric");
 		let found = valueEl.querySelector<HTMLElement>(":scope > .fd-metric-host");
 		if (!found) {
-			found = document.createElement("div");
-			found.className = "fd-metric-host";
-			valueEl.appendChild(found);
+			found = valueEl.createDiv({ cls: "fd-metric-host" });
 		}
 		const host = found;
 		const target = this.metricTarget(file);
@@ -762,20 +753,16 @@ export default class GrafanaMetricsPlugin extends Plugin {
 		if (host.dataset.renderKey === renderKey) return;
 		host.dataset.renderKey = renderKey;
 		host.replaceChildren();
-		const chip = document.createElement("div");
-		chip.className = `fd-metric fd-metric-${icon} is-${state}`;
+		const chip = host.createDiv({ cls: `fd-metric fd-metric-${icon} is-${state}` });
 		if (color) chip.style.setProperty("--fd-metric-color", color);
-		const iconEl = document.createElement("span");
-		iconEl.className = "fd-metric-icon";
+		const iconEl = chip.createSpan({ cls: "fd-metric-icon" });
 		if (state === "error") {
 			setIcon(iconEl, icon);
 		} else {
 			setMetricIcon(iconEl, icon, metricIconFallback(icon));
 		}
-		chip.appendChild(iconEl);
 
-		const value = document.createElement("span");
-		value.className = "fd-metric-value";
+		const value = chip.createSpan({ cls: "fd-metric-value" });
 		value.textContent = state === "ready"
 			? formatMetricValue(snapshot?.value ?? null, query?.unit ?? "")
 			: state === "loading" ? "..." : "!";
@@ -840,7 +827,8 @@ export default class GrafanaMetricsPlugin extends Plugin {
 		const response = await requestUrl(options);
 		let data: unknown;
 		try {
-			data = typeof response.json === "string" ? JSON.parse(response.json) : response.json;
+			const raw: unknown = response.json;
+			data = typeof raw === "string" ? JSON.parse(raw) : raw;
 		} catch {
 			throw new Error(`Grafana returned invalid JSON (HTTP ${response.status})`);
 		}
@@ -960,9 +948,7 @@ class MetricStyleModal extends Modal {
 
 	private render(): void {
 		this.contentEl.replaceChildren();
-		const heading = document.createElement("h2");
-		heading.textContent = `Style ${this.propertyName}`;
-		this.contentEl.appendChild(heading);
+		this.contentEl.createEl("h2", { text: `Style ${this.propertyName}` });
 
 		new Setting(this.contentEl)
 			.setName("Lucide icon")
@@ -994,16 +980,15 @@ class MetricStyleModal extends Modal {
 							threshold.at = value.trim() && Number.isFinite(parsed) ? parsed : 0;
 						});
 				})
-				.addButton((button) =>
-					button
-						.setIcon("trash-2")
-						.setTooltip("Remove threshold")
-						.setWarning()
-						.onClick(() => {
-							this.thresholds.splice(index, 1);
-							this.render();
-						}),
-				);
+				.addButton((button) => {
+					const base = button.setIcon("trash-2").setTooltip("Remove threshold");
+					if (requireApiVersion("1.13.0")) base.setDestructive();
+					else base.buttonEl.addClass("mod-warning");
+					base.onClick(() => {
+						this.thresholds.splice(index, 1);
+						this.render();
+					});
+				});
 			this.addColorSetting(
 				`Threshold ${index + 1} colour`,
 				"Colour applied at or above this limit.",
@@ -1089,6 +1074,75 @@ class GrafanaMetricsSettingTab extends PluginSettingTab {
 		super(app, plugin);
 	}
 
+	getSettingDefinitions(): SettingDefinitionItem[] {
+		return [
+			{
+				name: "Refresh interval",
+				desc: "How often live metric properties refresh, in seconds. Minimum 5 seconds.",
+				aliases: ["interval", "update", "poll"],
+				control: {
+					type: "number",
+					key: "refreshInterval",
+					placeholder: String(DEFAULT_MONITOR_REFRESH),
+					min: 5,
+					validate: (value) =>
+						Number.isFinite(value) && value >= 5 ? undefined : "Use a number of seconds, 5 or more.",
+				},
+			},
+			{
+				name: "Grafana URL override",
+				desc: "Optional. Defaults to GRAFANA_URL from the credential file shared with Homelab Monitor.",
+				aliases: ["url", "address", "endpoint"],
+				control: {
+					type: "text",
+					key: "grafanaUrl",
+					placeholder: "https://grafana.example.com",
+				},
+			},
+			{
+				name: "Credential file",
+				desc: `Env file holding GRAFANA_TOKEN. Use ~ for your home directory. Default: ${DEFAULT_CREDENTIAL_FILE}`,
+				aliases: ["token", "secret", "env"],
+				control: {
+					type: "text",
+					key: "credentialFile",
+					placeholder: DEFAULT_CREDENTIAL_FILE,
+				},
+			},
+			{
+				name: "Refresh all metrics",
+				desc: "Clear cached values and refresh every visible live metric property.",
+				action: () => {
+					this.plugin.refreshAllMetrics();
+					new Notice("Live metrics refreshed.");
+				},
+			},
+		];
+	}
+
+	getControlValue(key: string): unknown {
+		if (key === "refreshInterval") return this.plugin.settings.monitor.refreshInterval;
+		if (key === "grafanaUrl") return this.plugin.settings.monitor.grafanaUrl;
+		if (key === "credentialFile") return this.plugin.settings.monitor.credentialFile;
+		return undefined;
+	}
+
+	async setControlValue(key: string, value: unknown): Promise<void> {
+		if (key === "refreshInterval") {
+			const seconds = Number(value);
+			if (!Number.isFinite(seconds) || seconds < 5) return;
+			this.plugin.settings.monitor.refreshInterval = seconds;
+		} else if (key === "grafanaUrl") {
+			this.plugin.settings.monitor.grafanaUrl = String(value).trim();
+		} else if (key === "credentialFile") {
+			this.plugin.settings.monitor.credentialFile = String(value).trim();
+		} else {
+			return;
+		}
+		await this.plugin.saveSettings();
+	}
+
+	// Fallback for Obsidian releases without the declarative settings API.
 	display(): void {
 		const { containerEl } = this;
 		containerEl.replaceChildren();
@@ -1151,11 +1205,14 @@ class GrafanaMetricsSettingTab extends PluginSettingTab {
 				}),
 			);
 
-		const help = document.createElement("p");
-		help.className = "fd-settings-help";
-		help.innerHTML =
-			'Browse icon names at <a href="https://lucide.dev/icons" target="_blank" rel="noopener">lucide.dev/icons</a>. The command palette includes "Refresh Grafana metrics".';
-		containerEl.appendChild(help);
+		const help = containerEl.createEl("p", { cls: "fd-settings-help" });
+		help.appendText('Browse icon names at ');
+		help.createEl("a", {
+			href: "https://lucide.dev/icons",
+			text: "lucide.dev/icons",
+			attr: { target: "_blank", rel: "noopener" },
+		});
+		help.appendText('. The command palette includes "Refresh Grafana metrics".');
 	}
 }
 

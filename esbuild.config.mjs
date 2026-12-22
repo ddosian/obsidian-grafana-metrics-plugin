@@ -1,6 +1,6 @@
 import esbuild from "esbuild";
 import process from "process";
-import builtins from "builtin-modules";
+import { builtinModules } from "node:module";
 
 const production = process.argv[2] === "production";
 
@@ -21,7 +21,7 @@ const context = await esbuild.context({
     "@codemirror/view",
     "@lezer/common",
     "@lezer/highlight",
-    ...builtins,
+    ...builtinModules,
   ],
   format: "cjs",
   target: "es2018",
