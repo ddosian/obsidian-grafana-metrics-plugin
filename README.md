@@ -19,6 +19,7 @@ Grafana Metrics shows live Prometheus query results directly in Obsidian note pr
 - Optionally show matching Grafana alert state on metric chips.
 - Override datasource and refresh interval per note or folder.
 - Import, export, and reset plugin settings without touching Obsidian secrets.
+- Install the plugin's built-in agent skills into the vault so AI agents can write metric properties and pull Prometheus values.
 
 ## Usage
 
@@ -64,6 +65,9 @@ Configure the connection under **Settings -> Grafana Metrics**:
 - **Grafana dashboard URL** - optional target used instead of Explore when a metric chip is clicked.
 - **Link metric chips to Grafana** - enable or disable click-through.
 - **Show Grafana alert state** - mark chips whose expression matches a firing or pending Grafana alert rule.
+- **Install agent skills** - copy the plugin's built-in skills into the vault. Existing copies are refreshed when the plugin's content differs, and they are removed again when the toggle is turned off.
+- **Skills folder** - where the skills are installed, `.agents/skills` by default. Changing it moves the skills to the new folder.
+- **Share Grafana credentials with agents** - write `GRAFANA_URL` and `GRAFANA_TOKEN` to `.credentials/grafana.env` in the skills folder so agents can source it instead of asking for a token. A `.gitignore` in that folder ignores everything, so the file cannot be committed by accident. The token is written in plain text; leave this off unless you trust the vault.
 - **Folder overrides** - JSON such as `{"Projects/Homelab": {"datasource": "prometheus-prod", "refreshInterval": 15}}`.
 
 Use **Test connection** in the settings to verify the URL, token secret, and Prometheus data source discovery. **Export settings**, **Import settings**, and **Reset settings** manage the plugin configuration; Obsidian secrets are never exported or deleted.
@@ -95,6 +99,7 @@ src/
     grafana.ts         Grafana request helpers
     metric-query.ts    promql: property parsing and validation
     metric-style.ts    Metric style normalization
+    skills.ts          Built-in agent skills and their install plan
     token-secret.ts    Secret storage migration helpers
   ui/
     metric-style-modal.ts

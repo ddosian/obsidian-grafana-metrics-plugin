@@ -1,5 +1,6 @@
 import { App, Notice, PluginSettingTab, type SettingDefinitionItem } from "obsidian";
 import type GrafanaMetricsPlugin from "../main";
+import { DEFAULT_SKILLS_PATH, normalizeSkillsPath } from "../lib/skills";
 import { DEFAULT_MONITOR_REFRESH, normalizeFolderOverrides } from "../settings";
 import { SettingsImportModal } from "./settings-import-modal";
 
@@ -59,6 +60,28 @@ export class GrafanaMetricsSettingTab extends PluginSettingTab {
 				control: { type: "toggle", key: "showAlertState" },
 			},
 			{
+				name: "Install agent skills",
+				desc: "Copy the plugin's built-in skills into this vault so AI agents can write metric properties and pull Prometheus values.",
+				aliases: ["skill", "agents", "ai"],
+				control: { type: "toggle", key: "skillsEnabled" },
+			},
+			{
+				name: "Skills folder",
+				desc: `Vault folder that receives the skills. Defaults to ${DEFAULT_SKILLS_PATH}.`,
+				aliases: ["skill path", "agents folder"],
+				control: {
+					type: "text",
+					key: "skillsPath",
+					placeholder: DEFAULT_SKILLS_PATH,
+				},
+			},
+			{
+				name: "Share Grafana credentials with agents",
+				desc: "Write GRAFANA_URL and GRAFANA_TOKEN to grafana.env in the skills folder so agents can query Grafana without asking. The token is stored in plain text, so only enable this for a vault you trust and never commit that file.",
+				aliases: ["token", "env", "agent credentials"],
+				control: { type: "toggle", key: "shareCredentials" },
+			},
+			{
 				name: "Folder overrides",
 				desc: "JSON object keyed by folder path, for example {\"Projects/Homelab\": {\"datasource\": \"prometheus-prod\", \"refreshInterval\": 15}}.",
 				control: {
@@ -116,11 +139,15 @@ export class GrafanaMetricsSettingTab extends PluginSettingTab {
 		if (key === "grafanaDashboardUrl") return this.plugin.settings.monitor.grafanaDashboardUrl;
 		if (key === "linkToGrafana") return this.plugin.settings.monitor.linkToGrafana;
 		if (key === "showAlertState") return this.plugin.settings.monitor.showAlertState;
+		if (key === "skillsEnabled") return this.plugin.settings.skills.enabled;
+		if (key === "skillsPath") return this.plugin.settings.skills.path;
+		if (key === "shareCredentials") return this.plugin.settings.skills.shareCredentials;
 		if (key === "folderOverrides") return JSON.stringify(this.plugin.settings.folderOverrides, null, 2);
 		return undefined;
 	}
 
 	async setControlValue(key: string, value: unknown): Promise<void> {
+		let previousSkillsPath = "";
 		if (key === "refreshInterval") {
 			const seconds = Number(value);
 			if (!Number.isFinite(seconds) || seconds < 5) return;
@@ -136,6 +163,16 @@ export class GrafanaMetricsSettingTab extends PluginSettingTab {
 			this.plugin.settings.monitor.linkToGrafana = value === true;
 		} else if (key === "showAlertState") {
 			this.plugin.settings.monitor.showAlertState = value === true;
+		} else if (key === "skillsEnabled") {
+			this.plugin.settings.skills.enabled = value === true;
+		} else if (key === "skillsPath") {
+			const next = normalizeSkillsPath(String(value));
+			if (next !== this.plugin.settings.skills.path) {
+				previousSkillsPath = this.plugin.settings.skills.path;
+			}
+			this.plugin.settings.skills.path = next;
+		} else if (key === "shareCredentials") {
+			this.plugin.settings.skills.shareCredentials = value === true;
 		} else if (key === "folderOverrides") {
 			try {
 				this.plugin.settings.folderOverrides = normalizeFolderOverrides(JSON.parse(String(value)));
@@ -147,5 +184,8 @@ export class GrafanaMetricsSettingTab extends PluginSettingTab {
 			return;
 		}
 		await this.plugin.saveSettings();
+		if (previousSkillsPath && this.plugin.settings.skills.enabled) {
+			await this.plugin.removeSkills(previousSkillsPath);
+		}
 	}
 }

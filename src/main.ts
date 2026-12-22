@@ -37,10 +37,24 @@ import {
 } from "./lib/metric-style";
 import { LEGACY_SECRET_TOKEN_ID, recoverTokenSecretId } from "./lib/token-secret";
 import {
+	BUILTIN_SKILLS,
+	CREDENTIALS_IGNORE_CONTENT,
+	credentialsFilePath,
+	credentialsFolderPath,
+	credentialsIgnorePath,
+	normalizeSkillsPath,
+	planSkillSync,
+	renderCredentialsEnv,
+	skillFilePath,
+	type SkillSyncPlan,
+} from "./lib/skills";
+import {
 	DEFAULT_MONITOR_REFRESH,
 	defaultMonitorSettings,
+	defaultSkillSettings,
 	normalizeFolderOverrides,
 	normalizeMonitorSettings,
+	normalizeSkillSettings,
 	type FolderOverride,
 	type GrafanaMetricsSettings,
 } from "./settings";
@@ -71,9 +85,11 @@ function metricIconFallback(icon: string): string {
 export default class GrafanaMetricsPlugin extends Plugin {
 	settings: GrafanaMetricsSettings = {
 		monitor: defaultMonitorSettings(),
+		skills: defaultSkillSettings(),
 		metricStyles: Object.create(null) as Record<string, MetricStyle>,
 		folderOverrides: Object.create(null) as Record<string, FolderOverride>,
 	};
+	private skillsSyncedKey = "";
 	private refreshTimer: number | null = null;
 	private mutationObserver: MutationObserver | null = null;
 	private metricRefreshTimer: number | null = null;
@@ -86,6 +102,7 @@ export default class GrafanaMetricsPlugin extends Plugin {
 
 	async onload(): Promise<void> {
 		await this.loadSettings();
+		await this.syncSkills();
 		this.addSettingTab(new GrafanaMetricsSettingTab(this.app, this));
 
 		this.startMetricTimer();
@@ -162,6 +179,7 @@ export default class GrafanaMetricsPlugin extends Plugin {
 		const saved = (await this.loadData()) as Partial<GrafanaMetricsSettings> | null;
 		this.settings = {
 			monitor: normalizeMonitorSettings(saved?.monitor),
+			skills: normalizeSkillSettings(saved?.skills),
 			metricStyles: normalizeMetricStyles(saved?.metricStyles),
 			folderOverrides: normalizeFolderOverrides(saved?.folderOverrides),
 		};
@@ -186,12 +204,137 @@ export default class GrafanaMetricsPlugin extends Plugin {
 		this.validationCache.clear();
 		this.startMetricTimer();
 		await this.saveData(this.settings);
+		await this.syncSkills();
 		this.refreshMetrics();
+	}
+
+	// The built-in skills are copied into the vault so other agents can read
+	// them. Files whose content differs are rewritten, and disabling the
+	// feature removes them again.
+	async syncSkills(): Promise<void> {
+		const basePath = normalizeSkillsPath(this.settings.skills.path);
+		const key = [
+			this.settings.skills.enabled,
+			this.settings.skills.shareCredentials,
+			basePath,
+			this.settings.monitor.grafanaUrl,
+			this.settings.monitor.tokenSecretId,
+		].join("\n");
+		if (key === this.skillsSyncedKey) return;
+		const existing: Record<string, string | null> = {};
+		for (const skill of BUILTIN_SKILLS) {
+			existing[skill.name] = await this.readSkillFile(skillFilePath(basePath, skill.name));
+		}
+		try {
+			await this.applySkillPlan(planSkillSync(this.settings.skills.enabled, basePath, existing));
+			await this.syncCredentialsFile(basePath);
+			this.skillsSyncedKey = key;
+		} catch (error) {
+			this.skillsSyncedKey = "";
+			const message = error instanceof Error ? error.message : "unknown error";
+			new Notice(`Grafana Metrics could not update skills: ${message}`, 10000);
+		}
+	}
+
+	private grafanaTokenOrEmpty(): string {
+		try {
+			return this.grafanaToken();
+		} catch {
+			return "";
+		}
+	}
+
+	// Sharing credentials is opt-in: the token is written in plain text next to
+	// the skills so local agents can source it instead of asking the user.
+	private async syncCredentialsFile(basePath: string): Promise<void> {
+		const adapter = this.app.vault.adapter;
+		const path = credentialsFilePath(basePath);
+		const content = this.settings.skills.shareCredentials
+			? renderCredentialsEnv(this.settings.monitor.grafanaUrl, this.grafanaTokenOrEmpty())
+			: "";
+		const current = await this.readSkillFile(path);
+		if (!content) {
+			if (current !== null) await adapter.remove(path);
+			const ignorePath = credentialsIgnorePath(basePath);
+			if ((await this.readSkillFile(ignorePath)) === CREDENTIALS_IGNORE_CONTENT) {
+				await adapter.remove(ignorePath);
+			}
+			const folder = credentialsFolderPath(basePath);
+			if (await adapter.exists(folder)) {
+				try {
+					await adapter.rmdir(folder, false);
+				} catch {
+					// Keep the folder if anything else was put in it.
+				}
+			}
+			return;
+		}
+		if (current === content) return;
+		await this.ensureFolder(credentialsFolderPath(basePath));
+		const ignorePath = credentialsIgnorePath(basePath);
+		if ((await this.readSkillFile(ignorePath)) !== CREDENTIALS_IGNORE_CONTENT) {
+			await adapter.write(ignorePath, CREDENTIALS_IGNORE_CONTENT);
+		}
+		await adapter.write(path, content);
+	}
+
+	async removeSkills(basePath: string): Promise<void> {
+		const base = normalizeSkillsPath(basePath);
+		const existing: Record<string, string | null> = {};
+		for (const skill of BUILTIN_SKILLS) {
+			existing[skill.name] = await this.readSkillFile(skillFilePath(base, skill.name));
+		}
+		try {
+			await this.applySkillPlan(planSkillSync(false, base, existing));
+			const adapter = this.app.vault.adapter;
+			for (const path of [credentialsFilePath(base), credentialsIgnorePath(base)]) {
+				if (await adapter.exists(path)) await adapter.remove(path);
+			}
+		} catch {
+			// Removing old copies is best effort; the new location is what matters.
+		}
+	}
+
+	private async readSkillFile(path: string): Promise<string | null> {
+		const adapter = this.app.vault.adapter;
+		try {
+			if (!(await adapter.exists(path))) return null;
+			return await adapter.read(path);
+		} catch {
+			return null;
+		}
+	}
+
+	private async ensureFolder(path: string): Promise<void> {
+		const adapter = this.app.vault.adapter;
+		let current = "";
+		for (const segment of path.split("/").filter(Boolean)) {
+			current = current ? `${current}/${segment}` : segment;
+			if (!(await adapter.exists(current))) await adapter.mkdir(current);
+		}
+	}
+
+	private async applySkillPlan(plan: SkillSyncPlan): Promise<void> {
+		const adapter = this.app.vault.adapter;
+		for (const write of plan.writes) {
+			await this.ensureFolder(write.dir);
+			await adapter.write(write.path, write.content);
+		}
+		for (const remove of plan.removes) {
+			if (await adapter.exists(remove.path)) await adapter.remove(remove.path);
+			if (!(await adapter.exists(remove.dir))) continue;
+			try {
+				await adapter.rmdir(remove.dir, false);
+			} catch {
+				// Keep folders that contain other files.
+			}
+		}
 	}
 
 	exportSettings(): void {
 		const data = JSON.stringify({
 			monitor: this.settings.monitor,
+			skills: this.settings.skills,
 			metricStyles: this.settings.metricStyles,
 			folderOverrides: this.settings.folderOverrides,
 		}, null, 2);
@@ -214,6 +357,7 @@ export default class GrafanaMetricsPlugin extends Plugin {
 		}
 		if (!parsed || typeof parsed !== "object") throw new Error("Settings JSON must be an object");
 		this.settings.monitor = normalizeMonitorSettings(parsed.monitor);
+		this.settings.skills = normalizeSkillSettings(parsed.skills);
 		this.settings.metricStyles = normalizeMetricStyles(parsed.metricStyles);
 		this.settings.folderOverrides = normalizeFolderOverrides(parsed.folderOverrides);
 		await this.saveSettings();
@@ -222,6 +366,7 @@ export default class GrafanaMetricsPlugin extends Plugin {
 
 	async resetSettings(): Promise<void> {
 		this.settings.monitor = defaultMonitorSettings();
+		this.settings.skills = defaultSkillSettings();
 		this.settings.metricStyles = Object.create(null) as Record<string, MetricStyle>;
 		this.settings.folderOverrides = Object.create(null) as Record<string, FolderOverride>;
 		await this.saveSettings();

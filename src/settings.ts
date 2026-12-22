@@ -1,5 +1,6 @@
 import { DATASOURCE_PATTERN } from "./lib/metric-query";
 import type { MetricStyle } from "./lib/metric-style";
+import { DEFAULT_SKILLS_PATH, normalizeSkillsPath } from "./lib/skills";
 
 export interface SystemMonitorSettings {
 	refreshInterval: number;
@@ -15,8 +16,15 @@ export interface FolderOverride {
 	refreshInterval?: number;
 }
 
+export interface SkillSettings {
+	enabled: boolean;
+	path: string;
+	shareCredentials: boolean;
+}
+
 export interface GrafanaMetricsSettings {
 	monitor: SystemMonitorSettings;
+	skills: SkillSettings;
 	metricStyles: Record<string, MetricStyle>;
 	folderOverrides: Record<string, FolderOverride>;
 }
@@ -47,6 +55,20 @@ export function normalizeMonitorSettings(
 		grafanaDashboardUrl:
 			typeof raw?.grafanaDashboardUrl === "string" ? raw.grafanaDashboardUrl.trim() : "",
 		showAlertState: raw?.showAlertState === true,
+	};
+}
+
+export function defaultSkillSettings(): SkillSettings {
+	return { enabled: false, path: DEFAULT_SKILLS_PATH, shareCredentials: false };
+}
+
+export function normalizeSkillSettings(
+	raw: Partial<SkillSettings> | undefined,
+): SkillSettings {
+	return {
+		enabled: raw?.enabled === true,
+		path: normalizeSkillsPath(raw?.path),
+		shareCredentials: raw?.shareCredentials === true,
 	};
 }
 
