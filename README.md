@@ -10,6 +10,8 @@ Grafana Metrics shows live Prometheus query results directly in Obsidian note pr
 - Use Catppuccin Mocha colour presets or custom colour pickers.
 - Connect to Grafana with a URL and a token stored in Obsidian's secret storage.
 - Refresh metrics automatically or force a refresh from the command palette and property context menu.
+- Draw a sparkline for range queries with the optional `|range=<window>` suffix.
+- Keep the last successful value visible when Grafana is temporarily unreachable.
 
 ## Usage
 
@@ -24,7 +26,7 @@ storage: 'promql:100 * (1 - ((node_filesystem_avail_bytes{mountpoint="/",fstype!
 ---
 ```
 
-`$host` is replaced with the note name in lowercase, and the unit is appended to the result, for example `%` or `B/s`. Use `|duration` (or `|uptime`) for a result in seconds to display it as years, months, days, hours, minutes, and seconds, for example `1y 2mo 3d 4h 5m 6s`. Use YAML single quotes around the whole value because PromQL usually contains double quotes.
+`$host` is replaced with the note name in lowercase, and the unit is appended to the result, for example `%` or `B/s`. Use `|duration` (or `|uptime`) for a result in seconds to display it as years, months, days, hours, minutes, and seconds, for example `1y 2mo 3d 4h 5m 6s`. Add `|range=<window>` (for example `|range=1h`) to request a range instead of an instant value; the chip shows the latest value and a sparkline of the series. Use YAML single quotes around the whole value because PromQL usually contains double quotes.
 
 On Talos Linux the root mount is read-only and the usable EPHEMERAL partition is mounted at `/var`, so Talos node notes query `mountpoint="/var"` instead of `mountpoint="/"`. All other hosts use `/`.
 
@@ -42,6 +44,8 @@ Configure the connection under **Settings -> Grafana Metrics**:
 
 - **Grafana URL** - the base URL of your Grafana instance, for example `https://grafana.example.com`. HTTPS is required; plain HTTP is only accepted for `localhost`.
 - **Grafana token** - select the Obsidian secret that holds a Grafana service account token. The plugin stores only the secret's ID; the token itself stays in Obsidian's secret storage (backed by the operating system keychain), never in the plugin's `data.json` or in your vault.
+
+Use **Test connection** in the settings to verify the URL, token secret, and Prometheus data source discovery.
 
 The plugin talks to your Grafana server over the network and, being a desktop-only plugin, only works in the desktop app.
 
