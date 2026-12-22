@@ -8,7 +8,7 @@ Grafana Metrics shows live Prometheus query results directly in Obsidian note pr
 - Display metric chips in both the Properties panel and Bases table cells.
 - Right-click a Prometheus property to edit its icon, colour, and any number of custom thresholds.
 - Use Catppuccin Mocha colour presets or custom colour pickers.
-- Connect to Grafana directly with a credential file.
+- Connect to Grafana with a URL and a token stored in Obsidian's secret storage.
 - Refresh metrics automatically or force a refresh from the command palette and property context menu.
 
 ## Usage
@@ -36,11 +36,16 @@ By default the icon is chosen from the property name: `cpu` uses a CPU icon, `ra
 
 ### Data sources and credentials
 
-A `datasource` property selects which Prometheus datasource to query, matched by UID first and then by name. If the property is absent, the UID or name from the credential file is used, or the only Prometheus datasource is picked automatically.
+A `datasource` property selects which Prometheus datasource to query, matched by UID first and then by name. If the property is absent and Grafana has exactly one Prometheus datasource, it is used automatically.
 
-Metrics come from Grafana directly, using `GRAFANA_URL` and `GRAFANA_TOKEN` from the credential file, `~/secrets/grafana.env`. A Grafana URL override and credential file path are available in the plugin settings.
+Configure the connection under **Settings -> Grafana Metrics**:
 
-Values refresh every 30 seconds by default; change this under **Settings -> Grafana Metrics**. The **Refresh Grafana metrics** command and the property right-click menu force an immediate refresh. Live metric fetching is desktop only.
+- **Grafana URL** - the base URL of your Grafana instance, for example `https://grafana.example.com`. HTTPS is required; plain HTTP is only accepted for `localhost`.
+- **Grafana token** - a Grafana service account token. It is stored in Obsidian's secret storage (backed by the operating system keychain), never in the plugin's `data.json` or in your vault.
+
+The plugin talks to your Grafana server over the network and, being a desktop-only plugin, only works in the desktop app.
+
+Values refresh every 30 seconds by default; change this under **Settings -> Grafana Metrics**. The **Refresh metrics** command and the property right-click menu force an immediate refresh. Live metric fetching is desktop only.
 
 ## Development
 

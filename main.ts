@@ -16,13 +16,10 @@ import {
 	TFile,
 	setIcon,
 } from "obsidian";
-import { homedir } from "os";
-import { promises as fsPromises } from "fs";
 
 interface SystemMonitorSettings {
 	refreshInterval: number;
 	grafanaUrl: string;
-	credentialFile: string;
 }
 
 interface GrafanaMetricsSettings {
@@ -57,7 +54,8 @@ interface MetricSnapshot {
 }
 
 const DEFAULT_MONITOR_REFRESH = 30;
-const DEFAULT_CREDENTIAL_FILE = "~/secrets/grafana.env";
+const SECRET_TOKEN_ID = "grafana-metrics-token";
+const REQUEST_TIMEOUT_MS = 15000;
 const PROMQL_PREFIX = "promql:";
 const HOST_PLACEHOLDER = "$host";
 const MAX_QUERY_LENGTH = 2000;
@@ -263,39 +261,25 @@ function numberValues(result: unknown, rangeQuery = false): number[] | number | 
 	return rangeQuery ? [] : null;
 }
 
-function parseEnv(text: string): Record<string, string> {
-	const values: Record<string, string> = {};
-	for (const rawLine of text.split(/\r?\n/)) {
-		const line = rawLine.trim();
-		if (!line || line.startsWith("#") || !line.includes("=")) continue;
-		const separator = line.indexOf("=");
-		const key = line.slice(0, separator).trim();
-		let value = line.slice(separator + 1).trim();
-		if (
-			value.length >= 2 &&
-			value[0] === value[value.length - 1] &&
-			(value[0] === '"' || value[0] === "'")
-		) {
-			value = value.slice(1, -1);
-		}
-		if (key) values[key] = value;
-	}
-	return values;
+function isLoopbackHost(hostname: string): boolean {
+	const host = hostname.toLowerCase();
+	return host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1";
 }
 
-function credentialPath(raw: string): string {
-	const value = raw.trim();
-	if (!value) return DEFAULT_CREDENTIAL_FILE;
-	if (value === "~" || value === "~/") return DEFAULT_CREDENTIAL_FILE;
-	if (value.startsWith("~/") || value.startsWith("~\\")) {
-		const home = homedir();
-		return `${home}/${value.slice(2)}`;
-	}
-	return value;
-}
-
-async function readCredentialFile(filePath: string): Promise<string> {
-	return fsPromises.readFile(filePath, "utf8");
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+	return new Promise<T>((resolve, reject) => {
+		const timer = window.setTimeout(() => reject(new Error(`Request timed out after ${ms / 1000}s`)), ms);
+		promise.then(
+			(value) => {
+				window.clearTimeout(timer);
+				resolve(value);
+			},
+			(error: unknown) => {
+				window.clearTimeout(timer);
+				reject(error instanceof Error ? error : new Error(String(error)));
+			},
+		);
+	});
 }
 
 export default class GrafanaMetricsPlugin extends Plugin {
@@ -303,7 +287,6 @@ export default class GrafanaMetricsPlugin extends Plugin {
 		monitor: {
 			refreshInterval: DEFAULT_MONITOR_REFRESH,
 			grafanaUrl: "",
-			credentialFile: "",
 		},
 		metricStyles: Object.create(null) as Record<string, MetricStyle>,
 	};
@@ -312,12 +295,9 @@ export default class GrafanaMetricsPlugin extends Plugin {
 	private metricRefreshTimer: number | null = null;
 	private metricCache = new Map<string, { data: MetricSnapshot; expiresAt: number }>();
 	private metricPending = new Map<string, Promise<MetricSnapshot>>();
-	private grafanaEnv: Record<string, string> = {};
-	private configError = "";
 
 	async onload(): Promise<void> {
 		await this.loadSettings();
-		await this.loadCredentials();
 		this.addSettingTab(new GrafanaMetricsSettingTab(this.app, this));
 
 		this.startMetricTimer();
@@ -411,8 +391,6 @@ export default class GrafanaMetricsPlugin extends Plugin {
 				refreshInterval:
 					Number.isFinite(interval) && interval > 0 ? interval : DEFAULT_MONITOR_REFRESH,
 				grafanaUrl: typeof savedMonitor?.grafanaUrl === "string" ? savedMonitor.grafanaUrl : "",
-				credentialFile:
-					typeof savedMonitor?.credentialFile === "string" ? savedMonitor.credentialFile : "",
 			},
 			metricStyles,
 		};
@@ -422,7 +400,6 @@ export default class GrafanaMetricsPlugin extends Plugin {
 		this.metricCache.clear();
 		this.startMetricTimer();
 		await this.saveData(this.settings);
-		await this.loadCredentials();
 		this.refreshMetrics();
 	}
 
@@ -766,29 +743,27 @@ export default class GrafanaMetricsPlugin extends Plugin {
 		host.appendChild(chip);
 	}
 
-	async loadCredentials(): Promise<void> {
-		if (!Platform.isDesktop) {
-			this.grafanaEnv = {};
-			return;
+	private grafanaToken(): string {
+		const token = this.app.secretStorage.getSecret(SECRET_TOKEN_ID);
+		if (!token) {
+			throw new Error("Set a Grafana token in the plugin settings");
 		}
-		try {
-			const text = await readCredentialFile(credentialPath(this.settings.monitor.credentialFile));
-			this.grafanaEnv = parseEnv(text);
-			this.configError = "";
-		} catch {
-			this.grafanaEnv = {};
-			this.configError = "Cannot read the Grafana credential file";
-		}
+		return token;
 	}
 
 	private grafanaUrl(): string {
-		const raw = (this.settings.monitor.grafanaUrl || this.grafanaEnv.GRAFANA_URL || "").trim();
+		const raw = this.settings.monitor.grafanaUrl.trim();
 		if (!raw) {
-			throw new Error(this.configError || "Set a Grafana URL in settings or the credential file");
+			throw new Error("Set a Grafana URL in the plugin settings");
 		}
-		const parsed = new URL(raw);
-		if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-			throw new Error("Grafana URL must use HTTP or HTTPS");
+		let parsed: URL;
+		try {
+			parsed = new URL(raw);
+		} catch {
+			throw new Error("Grafana URL is not a valid URL");
+		}
+		if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLoopbackHost(parsed.hostname))) {
+			throw new Error("Grafana URL must use HTTPS (plain HTTP is only allowed for localhost)");
 		}
 		if (parsed.username || parsed.password || parsed.search || parsed.hash) {
 			throw new Error("Grafana URL cannot contain credentials, a query, or a fragment");
@@ -797,10 +772,7 @@ export default class GrafanaMetricsPlugin extends Plugin {
 	}
 
 	private async grafanaRequest(method: string, path: string, body?: unknown): Promise<unknown> {
-		const token = this.grafanaEnv.GRAFANA_TOKEN;
-		if (!token) {
-			throw new Error(this.configError || "GRAFANA_TOKEN is required in the credential file");
-		}
+		const token = this.grafanaToken();
 		const headers: Record<string, string> = {
 			Accept: "application/json",
 			Authorization: `Bearer ${token}`,
@@ -815,7 +787,7 @@ export default class GrafanaMetricsPlugin extends Plugin {
 			options.body = JSON.stringify(body);
 			headers["Content-Type"] = "application/json";
 		}
-		const response = await requestUrl(options);
+		const response = await withTimeout(requestUrl(options), REQUEST_TIMEOUT_MS);
 		let data: unknown;
 		try {
 			const raw: unknown = response.json;
@@ -835,30 +807,19 @@ export default class GrafanaMetricsPlugin extends Plugin {
 		const prometheus = sources.filter(
 			(source: { type?: string }) => source && source.type === "prometheus",
 		) as Array<{ uid?: string; name?: string }>;
-		let matches: Array<{ uid?: string; name?: string }> = [];
-		if (selector) {
-			matches = prometheus.filter((source) => source.uid === selector);
-			if (matches.length === 0) matches = prometheus.filter((source) => source.name === selector);
-			if (matches.length !== 1) {
-				throw new Error("Data source selector did not match exactly one Prometheus data source");
-			}
-		} else if (this.grafanaEnv.GRAFANA_DATASOURCE_UID) {
-			matches = prometheus.filter(
-				(source) => source.uid === this.grafanaEnv.GRAFANA_DATASOURCE_UID,
-			);
-			if (matches.length !== 1) throw new Error("Configured Grafana data source UID was not found");
-		} else if (this.grafanaEnv.GRAFANA_DATASOURCE_NAME) {
-			matches = prometheus.filter(
-				(source) => source.name === this.grafanaEnv.GRAFANA_DATASOURCE_NAME,
-			);
-			if (matches.length !== 1) throw new Error("Configured Grafana data source name was not found");
-		} else if (prometheus.length === 1) {
-			matches = prometheus;
-		} else {
-			throw new Error("Set datasource when more than one Prometheus data source exists");
+		const matches = selector
+			? prometheus.filter((source) => source.uid === selector || source.name === selector)
+			: prometheus;
+		if (selector && matches.length !== 1) {
+			throw new Error("Data source selector did not match exactly one Prometheus data source");
 		}
-		if (!matches[0].uid) throw new Error("Selected data source has no UID");
-		return String(matches[0].uid);
+		if (!selector && matches.length > 1) {
+			throw new Error("Set a datasource property when more than one Prometheus data source exists");
+		}
+		if (matches.length === 0) throw new Error("No Prometheus data source found");
+		const uid = matches[0].uid;
+		if (!uid) throw new Error("Selected data source has no UID");
+		return String(uid);
 	}
 
 	private async fetchMetric(target: MetricTarget, query: MetricQuery, force = false): Promise<MetricSnapshot> {
@@ -1076,8 +1037,8 @@ class GrafanaMetricsSettingTab extends PluginSettingTab {
 				},
 			},
 			{
-				name: "Grafana URL override",
-				desc: "Optional. Defaults to GRAFANA_URL from the credential file.",
+				name: "Grafana URL",
+				desc: "Base URL of your Grafana instance, for example https://grafana.example.com.",
 				aliases: ["url", "address", "endpoint"],
 				control: {
 					type: "text",
@@ -1086,13 +1047,12 @@ class GrafanaMetricsSettingTab extends PluginSettingTab {
 				},
 			},
 			{
-				name: "Credential file",
-				desc: `Env file holding GRAFANA_TOKEN. Use ~ for your home directory. Default: ${DEFAULT_CREDENTIAL_FILE}`,
-				aliases: ["token", "secret", "env"],
+				name: "Grafana token",
+				desc: "Service account token, stored securely in Obsidian's secret storage.",
+				aliases: ["token", "secret", "api key", "credential"],
 				control: {
-					type: "text",
-					key: "credentialFile",
-					placeholder: DEFAULT_CREDENTIAL_FILE,
+					type: "secret",
+					key: "grafanaToken",
 				},
 			},
 			{
@@ -1109,7 +1069,7 @@ class GrafanaMetricsSettingTab extends PluginSettingTab {
 	getControlValue(key: string): unknown {
 		if (key === "refreshInterval") return this.plugin.settings.monitor.refreshInterval;
 		if (key === "grafanaUrl") return this.plugin.settings.monitor.grafanaUrl;
-		if (key === "credentialFile") return this.plugin.settings.monitor.credentialFile;
+		if (key === "grafanaToken") return this.plugin.app.secretStorage.getSecret(SECRET_TOKEN_ID) ?? "";
 		return undefined;
 	}
 
@@ -1120,85 +1080,13 @@ class GrafanaMetricsSettingTab extends PluginSettingTab {
 			this.plugin.settings.monitor.refreshInterval = seconds;
 		} else if (key === "grafanaUrl") {
 			this.plugin.settings.monitor.grafanaUrl = String(value).trim();
-		} else if (key === "credentialFile") {
-			this.plugin.settings.monitor.credentialFile = String(value).trim();
+		} else if (key === "grafanaToken") {
+			const token = String(value).trim();
+			if (token) this.plugin.app.secretStorage.setSecret(SECRET_TOKEN_ID, token);
+			else this.plugin.app.secretStorage.setSecret(SECRET_TOKEN_ID, "");
 		} else {
 			return;
 		}
 		await this.plugin.saveSettings();
 	}
-
-	// Fallback for Obsidian releases without the declarative settings API.
-	display(): void {
-		const { containerEl } = this;
-		containerEl.replaceChildren();
-		containerEl.classList.add("fd-settings");
-
-		new Setting(containerEl)
-			.setName("Connection")
-			.setHeading()
-			.setDesc(
-				"Set a property's value to promql:<expression> to show a live Prometheus result. Append |unit to label the value. Right-click the property to edit its icon, colour, and custom thresholds. Use $host for the note name and a datasource property to pick the Prometheus instance.",
-			);
-
-		new Setting(containerEl)
-			.setName("Refresh interval (seconds)")
-			.setDesc("How often live metric properties refresh. Minimum 5 seconds.")
-			.addText((text) => {
-				text.inputEl.type = "number";
-				text.inputEl.min = "5";
-				text.setPlaceholder(String(DEFAULT_MONITOR_REFRESH))
-					.setValue(String(this.plugin.settings.monitor.refreshInterval))
-					.onChange(async (value) => {
-						const seconds = Number(value);
-						if (!Number.isFinite(seconds) || seconds < 5) return;
-						this.plugin.settings.monitor.refreshInterval = seconds;
-						await this.plugin.saveSettings();
-					});
-			});
-
-		new Setting(containerEl)
-			.setName("Grafana URL override")
-			.setDesc("Optional. Defaults to GRAFANA_URL from the credential file.")
-			.addText((text) => {
-				text.setPlaceholder("https://grafana.example.com")
-					.setValue(this.plugin.settings.monitor.grafanaUrl)
-					.onChange(async (value) => {
-						this.plugin.settings.monitor.grafanaUrl = value.trim();
-						await this.plugin.saveSettings();
-					});
-			});
-
-		new Setting(containerEl)
-			.setName("Credential file")
-			.setDesc(`Env file holding GRAFANA_TOKEN. Use ~ for your home directory. Default: ${DEFAULT_CREDENTIAL_FILE}`)
-			.addText((text) => {
-				text.setPlaceholder(DEFAULT_CREDENTIAL_FILE)
-					.setValue(this.plugin.settings.monitor.credentialFile)
-					.onChange(async (value) => {
-						this.plugin.settings.monitor.credentialFile = value.trim();
-						await this.plugin.saveSettings();
-					});
-			});
-
-		new Setting(containerEl)
-			.setName("Refresh all metrics")
-			.setDesc("Clear cached values and refresh every visible live metric property.")
-			.addButton((button) =>
-				button.setButtonText("Refresh now").setIcon("refresh-cw").onClick(() => {
-					this.plugin.refreshAllMetrics();
-					new Notice("Live metrics refreshed.");
-				}),
-			);
-
-		const help = containerEl.createEl("p", { cls: "fd-settings-help" });
-		help.appendText('Browse icon names at ');
-		help.createEl("a", {
-			href: "https://lucide.dev/icons",
-			text: "lucide.dev/icons",
-			attr: { target: "_blank", rel: "noopener" },
-		});
-		help.appendText('. The command palette includes "Refresh Grafana metrics".');
-	}
 }
-
