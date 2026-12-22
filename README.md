@@ -37,6 +37,10 @@ storage: 'promql:100 * (1 - ((node_filesystem_avail_bytes{mountpoint="/",fstype!
 
 Add `|range=<window>` (for example `|range=1h`) to request a range instead of an instant value; the chip shows the latest value and a sparkline of the series. Combine expressions with `;;` and choose an aggregation with `|agg=sum`, `|agg=max`, `|agg=min`, or `|agg=avg` (the default). Use YAML single quotes around the whole value because PromQL usually contains double quotes.
 
+Expressions may be Unicode and multiline, and there is no fixed expression length limit. To keep a property pure PromQL, put options in frontmatter instead of the suffix: `promql-options: "range=6h|agg=sum"` applies to the whole note, and `<property>-options` applies to one property. Variables also support `${name}` for names containing dashes or dots; use `$$name` for a literal `$name`.
+
+Queries are checked for balanced brackets, quotes, and comments before they are sent, and validated against Prometheus's own parser through Grafana when that endpoint is available. Grafana remains the final authority for PromQL syntax.
+
 ```yaml
 requests: 'promql:sum(http_requests_total{job="api"});;sum(http_requests_total{job="worker"})|agg=sum|range=6h'
 ```
