@@ -31,6 +31,7 @@ interface GrafanaMetricsSettings {
 interface MetricQuery {
 	expression: string;
 	unit: string;
+	range: string;
 }
 
 interface MetricThreshold {
@@ -52,6 +53,7 @@ interface MetricTarget {
 interface MetricSnapshot {
 	value: number | null;
 	timestamp: string;
+	series?: number[];
 }
 
 const DEFAULT_MONITOR_REFRESH = 30;
@@ -60,6 +62,8 @@ const REQUEST_TIMEOUT_MS = 15000;
 const PROMQL_PREFIX = "promql:";
 const HOST_PLACEHOLDER = "$host";
 const MAX_QUERY_LENGTH = 2000;
+const RANGE_OPTION = "range";
+const RANGE_PATTERN = /^\d+(?:ms|[smhdwy])(?:\d+(?:ms|[smhdwy]))*$/;
 const DATASOURCE_PROPERTY_NAME = "datasource";
 const DATASOURCE_PATTERN = /^[\x20-\x7E]+$/;
 
@@ -164,15 +168,27 @@ function matchMetricQuery(value: string): MetricQuery | null {
 	const parts = splitMetricSpec(spec);
 	const expression = parts[0].trim();
 	let unit = "";
+	let range = "";
 	for (const part of parts.slice(1)) {
-		const optionValue = part.trim();
-		if (!unit && optionValue && !optionValue.includes("=")) unit = optionValue;
+		const option = part.trim();
+		if (!option) continue;
+		const separator = option.indexOf("=");
+		if (separator >= 0) {
+			const key = option.slice(0, separator).trim().toLocaleLowerCase();
+			const optionValue = option.slice(separator + 1).trim();
+			if (key === RANGE_OPTION) {
+				if (!RANGE_PATTERN.test(optionValue)) return null;
+				range = optionValue;
+			}
+			continue;
+		}
+		if (!unit) unit = option;
 	}
 	if (!expression || expression.length > MAX_QUERY_LENGTH || !DATASOURCE_PATTERN.test(expression)) {
 		return null;
 	}
 	if (unit.length > 12 || (unit && !DATASOURCE_PATTERN.test(unit))) return null;
-	return { expression, unit };
+	return { expression, unit, range };
 }
 
 function metricIconFor(propertyName: string): string {
@@ -261,6 +277,36 @@ function formatMetricValue(value: number | null, unit: string): string {
 	if (value === null) return "-";
 	if (unit === "duration" || unit === "uptime") return formatUptime(value);
 	return `${Number(value.toFixed(2))}${unit}`;
+}
+
+function sparklinePoints(values: number[]): string {
+	if (values.length < 2) return "";
+	const width = 100;
+	const height = 24;
+	const padding = 1;
+	const step = Math.max(1, Math.ceil(values.length / 60));
+	const sampled: number[] = [];
+	for (let index = 0; index < values.length; index += step) sampled.push(values[index]);
+	if (sampled[sampled.length - 1] !== values[values.length - 1]) {
+		sampled.push(values[values.length - 1]);
+	}
+	let min = Infinity;
+	let max = -Infinity;
+	for (const value of sampled) {
+		if (value < min) min = value;
+		if (value > max) max = value;
+	}
+	const span = max - min;
+	const xStep = sampled.length > 1 ? width / (sampled.length - 1) : width;
+	return sampled
+		.map((value, index) => {
+			const x = index * xStep;
+			const y = span === 0
+				? height / 2
+				: padding + (height - padding * 2) * (1 - (value - min) / span);
+			return `${x.toFixed(1)},${y.toFixed(1)}`;
+		})
+		.join(" ");
 }
 
 function parseNumber(value: unknown): number | null {
@@ -468,6 +514,27 @@ export default class GrafanaMetricsPlugin extends Plugin {
 		this.refreshMetrics();
 	}
 
+	async testConnection(): Promise<void> {
+		try {
+			this.grafanaToken();
+			const url = this.grafanaUrl();
+			const sources = await this.grafanaRequest("GET", "/api/datasources");
+			if (!Array.isArray(sources)) throw new Error("Unexpected Grafana data source response");
+			const prometheus = sources.filter(
+				(source: { type?: string }) => source && source.type === "prometheus",
+			);
+			if (prometheus.length === 0) {
+				throw new Error("Connected, but no Prometheus data source was found");
+			}
+			new Notice(
+				`Grafana connection OK (${url}) - ${prometheus.length} Prometheus data source${prometheus.length === 1 ? "" : "s"} found`,
+			);
+		} catch (error) {
+			const message = error instanceof Error ? error.message : "Unknown error";
+			new Notice(`Grafana connection failed: ${message}`, 10000);
+		}
+	}
+
 	private mutationsContainMetrics(mutations: MutationRecord[]): boolean {
 		for (const mutation of mutations) {
 			const target = mutation.target.nodeType === Node.ELEMENT_NODE
@@ -666,8 +733,8 @@ export default class GrafanaMetricsPlugin extends Plugin {
 		};
 	}
 
-	private metricCacheKey(target: MetricTarget, expression: string): string {
-		return `${target.host}\n${target.datasource ?? ""}\n${expression}`;
+	private metricCacheKey(target: MetricTarget, query: MetricQuery): string {
+		return `${target.host}\n${target.datasource ?? ""}\n${query.expression}\n${query.range}`;
 	}
 
 	private metricRefreshSeconds(): number {
@@ -725,7 +792,7 @@ export default class GrafanaMetricsPlugin extends Plugin {
 		}
 		const host = found;
 		const target = this.metricTarget(file);
-		const cacheKey = this.metricCacheKey(target, query.expression);
+		const cacheKey = this.metricCacheKey(target, query);
 		host.dataset.metricProperty = propertyName;
 		host.dataset.notePath = file.path;
 		host.dataset.cacheKey = cacheKey;
@@ -741,7 +808,14 @@ export default class GrafanaMetricsPlugin extends Plugin {
 			return;
 		}
 
-		this.paintMetric(host, propertyName, query, null, "loading");
+		this.paintMetric(
+			host,
+			propertyName,
+			query,
+			cached?.data ?? null,
+			cached ? "stale" : "loading",
+			cached ? "Refreshing" : "",
+		);
 		void this.fetchMetric(target, query)
 			.then((data) => {
 				if (!host.isConnected || host.dataset.cacheKey !== cacheKey) return;
@@ -750,7 +824,12 @@ export default class GrafanaMetricsPlugin extends Plugin {
 			.catch((error: unknown) => {
 				if (!host.isConnected || host.dataset.cacheKey !== cacheKey) return;
 				const message = error instanceof Error ? error.message : "Could not load metrics";
-				this.paintMetric(host, propertyName, query, null, "error", message);
+				const lastGood = this.metricCache.get(cacheKey) ?? cached;
+				if (lastGood) {
+					this.paintMetric(host, propertyName, query, lastGood.data, "stale", message);
+				} else {
+					this.paintMetric(host, propertyName, query, null, "error", message);
+				}
 			});
 	}
 
@@ -759,7 +838,7 @@ export default class GrafanaMetricsPlugin extends Plugin {
 		propertyName: string,
 		query: MetricQuery | null,
 		snapshot: MetricSnapshot | null,
-		state: "ready" | "loading" | "error",
+		state: "ready" | "stale" | "loading" | "error",
 		message = "",
 	): void {
 		const style = this.metricStyle(propertyName);
@@ -768,20 +847,24 @@ export default class GrafanaMetricsPlugin extends Plugin {
 			: style.icon || metricIconFor(propertyName);
 		const numberValue = snapshot?.value ?? null;
 		let color = state === "error" ? "" : style.color;
-		if (state === "ready" && numberValue !== null) {
+		if ((state === "ready" || state === "stale") && numberValue !== null) {
 			for (const threshold of style.thresholds) {
 				if (numberValue >= threshold.at) color = threshold.color;
 			}
 		}
+		const hasValue = state === "ready" || state === "stale";
 		const renderKey = JSON.stringify([
 			propertyName,
 			query?.expression ?? "",
 			query?.unit ?? "",
+			query?.range ?? "",
 			style.icon,
 			style.color,
 			style.thresholds,
 			state,
-			state === "ready" ? [snapshot?.value, snapshot?.timestamp] : message,
+			hasValue
+				? [snapshot?.value, snapshot?.timestamp, snapshot?.series, message]
+				: message,
 		]);
 		if (host.dataset.renderKey === renderKey) return;
 		host.dataset.renderKey = renderKey;
@@ -796,15 +879,32 @@ export default class GrafanaMetricsPlugin extends Plugin {
 		}
 
 		const value = chip.createSpan({ cls: "fd-metric-value" });
-		value.textContent = state === "ready"
+		value.textContent = hasValue
 			? formatMetricValue(snapshot?.value ?? null, query?.unit ?? "")
 			: state === "loading" ? "..." : "!";
 		chip.appendChild(value);
 
-		const time = state === "ready" && snapshot ? new Date(snapshot.timestamp).toLocaleTimeString() : "";
-		chip.title = state === "error" && message
-			? message
-			: `Live ${propertyName}${time ? ` - ${time}` : ""}`;
+		const series = snapshot?.series;
+		if (hasValue && series && series.length > 1) {
+			const sparkline = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+			sparkline.setAttribute("class", "fd-metric-sparkline");
+			sparkline.setAttribute("viewBox", "0 0 100 24");
+			sparkline.setAttribute("preserveAspectRatio", "none");
+			sparkline.setAttribute("aria-hidden", "true");
+			const line = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+			line.setAttribute("points", sparklinePoints(series));
+			sparkline.appendChild(line);
+			chip.appendChild(sparkline);
+		}
+
+		const time = hasValue && snapshot ? new Date(snapshot.timestamp).toLocaleTimeString() : "";
+		if (state === "error" && message) {
+			chip.title = message;
+		} else if (state === "stale") {
+			chip.title = `Stale ${propertyName}${time ? ` - last updated ${time}` : ""}${message ? ` (${message})` : ""}`;
+		} else {
+			chip.title = `Live ${propertyName}${time ? ` - ${time}` : ""}`;
+		}
 		host.appendChild(chip);
 	}
 
@@ -892,7 +992,7 @@ export default class GrafanaMetricsPlugin extends Plugin {
 	}
 
 	private async fetchMetric(target: MetricTarget, query: MetricQuery, force = false): Promise<MetricSnapshot> {
-		const cacheKey = this.metricCacheKey(target, query.expression);
+		const cacheKey = this.metricCacheKey(target, query);
 		if (!force) {
 			const cached = this.metricCache.get(cacheKey);
 			if (cached && cached.expiresAt > Date.now()) return cached.data;
@@ -902,15 +1002,16 @@ export default class GrafanaMetricsPlugin extends Plugin {
 
 		const request = (async (): Promise<MetricSnapshot> => {
 			const uid = await this.datasourceUid(target.datasource);
+			const range = query.range;
 			const body = {
-				from: "now-5m",
+				from: range ? `now-${range}` : "now-5m",
 				to: "now",
 				queries: [{
 					refId: "A",
 					datasource: { type: "prometheus", uid },
 					expr: query.expression.split(HOST_PLACEHOLDER).join(target.host),
-					instant: true,
-					range: false,
+					instant: !range,
+					range: Boolean(range),
 					format: "time_series",
 				}],
 			};
@@ -921,10 +1022,15 @@ export default class GrafanaMetricsPlugin extends Plugin {
 				: payload && typeof payload === "object"
 					? payload as Record<string, unknown>
 					: {};
+			const resultValues = numberValues(results.A, Boolean(range));
+			const series = Array.isArray(resultValues) ? resultValues : [];
 			const snapshot: MetricSnapshot = {
-				value: parseNumber(numberValues(results.A)),
+				value: Array.isArray(resultValues)
+					? series[series.length - 1] ?? null
+					: resultValues,
 				timestamp: new Date().toISOString(),
 			};
+			if (range) snapshot.series = series;
 			this.metricCache.set(cacheKey, {
 				data: snapshot,
 				expiresAt: Date.now() + this.metricRefreshSeconds() * 1000,
@@ -1122,6 +1228,13 @@ class GrafanaMetricsSettingTab extends PluginSettingTab {
 				control: {
 					type: "secret",
 					key: "grafanaToken",
+				},
+			},
+			{
+				name: "Test connection",
+				desc: "Check the Grafana URL, token secret, and Prometheus data source discovery.",
+				action: () => {
+					void this.plugin.testConnection();
 				},
 			},
 			{

@@ -102,9 +102,32 @@
 	--fd-metric-color: var(--text-error);
 }
 
+.fd-metric.is-stale {
+	border-style: dashed;
+	opacity: 0.75;
+}
+
 .fd-metric.is-loading .fd-metric-value,
-.fd-metric.is-error .fd-metric-value {
+.fd-metric.is-error .fd-metric-value,
+.fd-metric.is-stale .fd-metric-value {
 	color: var(--text-muted);
+}
+
+.fd-metric-sparkline {
+	flex: 0 1 48px;
+	width: 48px;
+	height: 16px;
+	min-width: 24px;
+	overflow: visible;
+}
+
+.fd-metric-sparkline polyline {
+	fill: none;
+	stroke: var(--fd-metric-color);
+	stroke-width: 1.5;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+	vector-effect: non-scaling-stroke;
 }
 
 .bases-table-cell .fd-metric {
