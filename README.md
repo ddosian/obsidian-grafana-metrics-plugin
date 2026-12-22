@@ -17,7 +17,6 @@ Grafana Metrics shows live Prometheus query results directly in Obsidian note pr
 - Format values with units, byte units, percent, fixed precision, or compact notation.
 - Open metric chips in Grafana Explore or a configured dashboard.
 - Optionally show matching Grafana alert state on metric chips.
-- Embed Grafana dashboard panels in notes with a `grafana-panel` code block.
 - Override datasource and refresh interval per note or folder.
 - Import, export, and reset plugin settings without touching Obsidian secrets.
 
@@ -64,19 +63,6 @@ Configure the connection under **Settings -> Grafana Metrics**:
 - **Folder overrides** - JSON such as `{"Projects/Homelab": {"datasource": "prometheus-prod", "refreshInterval": 15}}`.
 
 Use **Test connection** in the settings to verify the URL, token secret, and Prometheus data source discovery. **Export settings**, **Import settings**, and **Reset settings** manage the plugin configuration; Obsidian secrets are never exported or deleted.
-
-### Embedded panels
-
-Render a Grafana panel in a note with a code block:
-
-````markdown
-```grafana-panel
-url: https://grafana.example.com/d/abc123/homelab?viewPanel=4&kiosk
-height: 360
-```
-````
-
-Instead of `url`, you can set `dashboard`, optional `slug`, and `panel` to build the URL from the configured Grafana URL.
 
 The plugin talks to your Grafana server over the network and, being a desktop-only plugin, only works in the desktop app.
 

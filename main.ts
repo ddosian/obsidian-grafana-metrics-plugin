@@ -378,9 +378,6 @@ export default class GrafanaMetricsPlugin extends Plugin {
 			name: "Refresh metrics",
 			callback: () => this.refreshAllMetrics(),
 		});
-		this.registerMarkdownCodeBlockProcessor("grafana-panel", (source, el) => {
-			this.renderGrafanaPanel(source, el);
-		});
 
 		this.registerDomEvent(
 			activeDocument,
@@ -586,65 +583,6 @@ export default class GrafanaMetricsPlugin extends Plugin {
 			const message = error instanceof Error ? error.message : "Unknown error";
 			new Notice(`Grafana connection failed: ${message}`, 10000);
 		}
-	}
-
-	private renderGrafanaPanel(source: string, el: HTMLElement): void {
-		el.replaceChildren();
-		const options: Record<string, string> = {};
-		const trimmed = source.trim();
-		if (trimmed.startsWith("{")) {
-			try {
-				const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-				for (const [key, value] of Object.entries(parsed)) options[key.toLowerCase()] = String(value);
-			} catch {
-				// Fall through to key/value parsing.
-			}
-		}
-		if (Object.keys(options).length === 0) {
-			for (const line of source.split(/\r?\n/)) {
-				const match = line.match(/^\s*([A-Za-z0-9_-]+)\s*[:=]\s*(.+?)\s*$/);
-				if (match) options[match[1].toLocaleLowerCase()] = match[2].replace(/^['"]|['"]$/g, "");
-			}
-		}
-		let url = options.url ?? "";
-		if (!url && options.dashboard) {
-			const base = this.settings.monitor.grafanaUrl.trim().replace(/\/+$/, "");
-			if (base) {
-				const slug = options.slug ? `/${options.slug}` : "";
-				const panel = options.panel ? `viewPanel=${encodeURIComponent(options.panel)}&` : "";
-				url = `${base}/d/${encodeURIComponent(options.dashboard)}${slug}?${panel}kiosk`;
-			}
-		}
-		if (!url) {
-			el.createDiv({ cls: "fd-grafana-panel-error", text: "Set a Grafana panel URL or dashboard and panel IDs." });
-			return;
-		}
-		let parsed: URL;
-		try {
-			parsed = new URL(url);
-		} catch {
-			el.createDiv({ cls: "fd-grafana-panel-error", text: "The Grafana panel URL is not valid." });
-			return;
-		}
-		if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLoopbackHost(parsed.hostname))) {
-			el.createDiv({ cls: "fd-grafana-panel-error", text: "Grafana panel URLs must use HTTPS." });
-			return;
-		}
-		const height = Math.max(120, Math.min(1200, Number(options.height) || 320));
-		const wrapper = el.createDiv({ cls: "fd-grafana-panel" });
-		wrapper.createEl("iframe", {
-			attr: {
-				src: url,
-				height: String(height),
-				loading: "lazy",
-				title: options.title ?? "Grafana panel",
-			},
-		});
-		wrapper.createEl("a", {
-			text: "Open in Grafana",
-			href: url,
-			attr: { target: "_blank", rel: "noopener" },
-		});
 	}
 
 	private async alertStateFor(expression: string): Promise<string> {
