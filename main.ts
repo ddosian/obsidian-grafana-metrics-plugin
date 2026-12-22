@@ -440,11 +440,15 @@ export default class GrafanaMetricsPlugin extends Plugin {
 
 	private mutationsContainMetrics(mutations: MutationRecord[]): boolean {
 		for (const mutation of mutations) {
-			const target: Element | null = mutation.target.instanceOf(Element) ? mutation.target : null;
+			const target = mutation.target.nodeType === Node.ELEMENT_NODE
+				? (mutation.target as Element)
+				: null;
 			if (target?.closest(".fd-metric-host, .fd-dropdown-host")) continue;
 			if (target?.closest(".bases-table-container")) return true;
-			for (const node of Array.from(mutation.addedNodes)) {
-				if (!node.instanceOf(Element) || node.closest(".fd-metric-host, .fd-dropdown-host")) continue;
+			for (const added of Array.from(mutation.addedNodes)) {
+				if (added.nodeType !== Node.ELEMENT_NODE) continue;
+				const node = added as Element;
+				if (node.closest(".fd-metric-host, .fd-dropdown-host")) continue;
 				if (
 					node.matches(
 						".metadata-property, .metadata-container, .markdown-source-view, .markdown-reading-view, .bases-view, .bases-td, .bases-rendered-value",
