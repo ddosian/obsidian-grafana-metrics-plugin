@@ -4,7 +4,7 @@ Grafana Metrics shows live Prometheus query results directly in Obsidian note pr
 
 ## Features
 
-- Show live Prometheus results in properties whose value starts with `promql:`, with optional units and `$host` substitution.
+- Show live Prometheus results in properties whose value starts with `promql:`.
 - Display metric chips in both the Properties panel and Bases table cells.
 - Right-click a Prometheus property to edit its icon, colour, and any number of custom thresholds.
 - Use Catppuccin Mocha colour presets or custom colour pickers.
@@ -12,10 +12,18 @@ Grafana Metrics shows live Prometheus query results directly in Obsidian note pr
 - Refresh metrics automatically or force a refresh from the command palette and property context menu.
 - Draw a sparkline for range queries with the optional `|range=<window>` suffix.
 - Keep the last successful value visible when Grafana is temporarily unreachable.
+- Combine several expressions with `;;` and aggregate them with `|agg=sum|max|min|avg`.
+- Substitute frontmatter fields and built-in variables such as `$host`, `$datasource`, `$file`, `$path`, and `$today`.
+- Format values with units, byte units, percent, fixed precision, or compact notation.
+- Open metric chips in Grafana Explore or a configured dashboard.
+- Optionally show matching Grafana alert state on metric chips.
+- Embed Grafana dashboard panels in notes with a `grafana-panel` code block.
+- Override datasource and refresh interval per note or folder.
+- Import, export, and reset plugin settings without touching Obsidian secrets.
 
 ## Usage
 
-Set a property's value to `promql:<expression>[|<unit>]`. The format is `promql:<expression>` with an optional unit after `|`.
+Set a property's value to `promql:<expression>[;;<expression>...][|options]`. Options are separated by `|` and can appear in any order.
 
 ```yaml
 ---
@@ -26,7 +34,13 @@ storage: 'promql:100 * (1 - ((node_filesystem_avail_bytes{mountpoint="/",fstype!
 ---
 ```
 
-`$host` is replaced with the note name in lowercase, and the unit is appended to the result, for example `%` or `B/s`. Use `|duration` (or `|uptime`) for a result in seconds to display it as years, months, days, hours, minutes, and seconds, for example `1y 2mo 3d 4h 5m 6s`. Add `|range=<window>` (for example `|range=1h`) to request a range instead of an instant value; the chip shows the latest value and a sparkline of the series. Use YAML single quotes around the whole value because PromQL usually contains double quotes.
+`$host` is replaced with the note name in lowercase. `$datasource`, `$file`, `$path`, `$today`, and any frontmatter field are also available; use `$$name` for a literal `$name`. Use `|duration` (or `|uptime`) for a result in seconds to display it as years, months, days, hours, minutes, and seconds, for example `1y 2mo 3d 4h 5m 6s`. `|bytes` formats byte values, and `|percent` appends `%`. Add `|precision=2` for fixed decimals and `|compact=true` for compact numbers.
+
+Add `|range=<window>` (for example `|range=1h`) to request a range instead of an instant value; the chip shows the latest value and a sparkline of the series. Combine expressions with `;;` and choose an aggregation with `|agg=sum`, `|agg=max`, `|agg=min`, or `|agg=avg` (the default). Use YAML single quotes around the whole value because PromQL usually contains double quotes.
+
+```yaml
+requests: 'promql:sum(http_requests_total{job="api"});;sum(http_requests_total{job="worker"})|agg=sum|range=6h'
+```
 
 On Talos Linux the root mount is read-only and the usable EPHEMERAL partition is mounted at `/var`, so Talos node notes query `mountpoint="/var"` instead of `mountpoint="/"`. All other hosts use `/`.
 
@@ -36,16 +50,33 @@ Right-click a Prometheus property and choose **Edit icon, colour and limits...**
 
 By default the icon is chosen from the property name: `cpu` uses a CPU icon, `ram` or `mem` a memory icon, `storage` or `disk` a hard-drive icon, and anything else an activity icon. **Use default style** in the same menu removes all overrides.
 
-### Data sources and credentials
+### Data sources and overrides
 
-A `datasource` property selects which Prometheus datasource to query, matched by UID first and then by name. If the property is absent and Grafana has exactly one Prometheus datasource, it is used automatically.
+A `datasource` property selects which Prometheus datasource to query, matched by UID first and then by name. If the property is absent and Grafana has exactly one Prometheus datasource, it is used automatically. A `refresh` or `refreshInterval` property overrides the refresh interval for that note. Folder overrides can be configured as JSON in settings, keyed by folder path.
 
 Configure the connection under **Settings -> Grafana Metrics**:
 
 - **Grafana URL** - the base URL of your Grafana instance, for example `https://grafana.example.com`. HTTPS is required; plain HTTP is only accepted for `localhost`.
 - **Grafana token** - select the Obsidian secret that holds a Grafana service account token. The plugin stores only the secret's ID; the token itself stays in Obsidian's secret storage (backed by the operating system keychain), never in the plugin's `data.json` or in your vault.
+- **Grafana dashboard URL** - optional target used instead of Explore when a metric chip is clicked.
+- **Link metric chips to Grafana** - enable or disable click-through.
+- **Show Grafana alert state** - mark chips whose expression matches a firing or pending Grafana alert rule.
+- **Folder overrides** - JSON such as `{"Projects/Homelab": {"datasource": "prometheus-prod", "refreshInterval": 15}}`.
 
-Use **Test connection** in the settings to verify the URL, token secret, and Prometheus data source discovery.
+Use **Test connection** in the settings to verify the URL, token secret, and Prometheus data source discovery. **Export settings**, **Import settings**, and **Reset settings** manage the plugin configuration; Obsidian secrets are never exported or deleted.
+
+### Embedded panels
+
+Render a Grafana panel in a note with a code block:
+
+````markdown
+```grafana-panel
+url: https://grafana.example.com/d/abc123/homelab?viewPanel=4&kiosk
+height: 360
+```
+````
+
+Instead of `url`, you can set `dashboard`, optional `slug`, and `panel` to build the URL from the configured Grafana URL.
 
 The plugin talks to your Grafana server over the network and, being a desktop-only plugin, only works in the desktop app.
 
@@ -55,6 +86,7 @@ Values refresh every 30 seconds by default; change this under **Settings -> Graf
 
 ```sh
 npm install
+npm test
 npm run build
 ```
 
