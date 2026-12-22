@@ -53,7 +53,7 @@ export function normalizeMetricStyles(raw: unknown): Record<string, MetricStyle>
 	for (const [name, value] of Object.entries(raw as Record<string, unknown>)) {
 		const key = name.trim().toLocaleLowerCase();
 		if (!key || !value || typeof value !== "object") continue;
-		const normalized = normalizeMetricStyle(value as Partial<MetricStyle>);
+		const normalized = normalizeMetricStyle(value);
 		if (hasMetricStyle(normalized)) styles[key] = normalized;
 	}
 	return styles;

@@ -11,6 +11,7 @@ import {
 	renderCredentialsEnv,
 	shellQuote,
 	skillFilePath,
+	skillSyncKey,
 } from "../src/lib/skills";
 
 const skill = BUILTIN_SKILLS[0];
@@ -115,4 +116,30 @@ test("skips the credentials file when there is nothing to share", () => {
 	assert.equal(renderCredentialsEnv("", ""), "");
 	assert.match(renderCredentialsEnv("https://grafana.example.com", ""), /GRAFANA_URL/);
 	assert.doesNotMatch(renderCredentialsEnv("https://grafana.example.com", ""), /GRAFANA_TOKEN/);
+});
+
+test("changes the sync key when the token rotates under the same secret id", () => {
+	const base = {
+		enabled: true,
+		shareCredentials: true,
+		basePath: ".agents/skills",
+		grafanaUrl: "https://grafana.example.com",
+		tokenSecretId: "grafana-metrics-token",
+		token: "old-token",
+	};
+	assert.equal(skillSyncKey(base), skillSyncKey({ ...base }));
+	assert.notEqual(skillSyncKey(base), skillSyncKey({ ...base, token: "new-token" }));
+	assert.equal(skillSyncKey({ ...base, basePath: "/agents//skills/" }), skillSyncKey({ ...base, basePath: "agents/skills" }));
+});
+
+test("ignores the token in the sync key when sharing is off", () => {
+	const base = {
+		enabled: true,
+		shareCredentials: false,
+		basePath: ".agents/skills",
+		grafanaUrl: "https://grafana.example.com",
+		tokenSecretId: "grafana-metrics-token",
+		token: "",
+	};
+	assert.equal(skillSyncKey(base), skillSyncKey({ ...base, token: "other-token" }));
 });

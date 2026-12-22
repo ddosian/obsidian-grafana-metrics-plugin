@@ -202,6 +202,31 @@ export function renderCredentialsEnv(grafanaUrl: string, token: string): string 
 	return `${lines.join("\n")}\n`;
 }
 
+export interface SkillSyncState {
+	enabled: boolean;
+	shareCredentials: boolean;
+	basePath: string;
+	grafanaUrl: string;
+	tokenSecretId: string;
+	token: string;
+}
+
+/**
+ * Key for skipping redundant syncs. The token value is part of the key (when
+ * sharing is on) so rotating the token under the same secret ID still
+ * rewrites the shared credentials file.
+ */
+export function skillSyncKey(state: SkillSyncState): string {
+	return [
+		state.enabled,
+		state.shareCredentials,
+		normalizeSkillsPath(state.basePath),
+		state.grafanaUrl,
+		state.tokenSecretId,
+		state.shareCredentials ? state.token : "",
+	].join("\n");
+}
+
 export interface SkillWrite {
 	path: string;
 	dir: string;

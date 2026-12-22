@@ -46,6 +46,7 @@ import {
 	planSkillSync,
 	renderCredentialsEnv,
 	skillFilePath,
+	skillSyncKey,
 	type SkillSyncPlan,
 } from "./lib/skills";
 import {
@@ -213,13 +214,14 @@ export default class GrafanaMetricsPlugin extends Plugin {
 	// feature removes them again.
 	async syncSkills(): Promise<void> {
 		const basePath = normalizeSkillsPath(this.settings.skills.path);
-		const key = [
-			this.settings.skills.enabled,
-			this.settings.skills.shareCredentials,
+		const key = skillSyncKey({
+			enabled: this.settings.skills.enabled,
+			shareCredentials: this.settings.skills.shareCredentials,
 			basePath,
-			this.settings.monitor.grafanaUrl,
-			this.settings.monitor.tokenSecretId,
-		].join("\n");
+			grafanaUrl: this.settings.monitor.grafanaUrl,
+			tokenSecretId: this.settings.monitor.tokenSecretId,
+			token: this.settings.skills.shareCredentials ? this.grafanaTokenOrEmpty() : "",
+		});
 		if (key === this.skillsSyncedKey) return;
 		const existing: Record<string, string | null> = {};
 		for (const skill of BUILTIN_SKILLS) {
