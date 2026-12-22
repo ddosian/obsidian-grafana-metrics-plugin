@@ -1,7 +1,7 @@
 {
   "id": "grafana-metrics",
   "name": "Grafana Metrics",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "minAppVersion": "1.13.0",
   "description": "Show live Prometheus results from Grafana in note properties and Bases tables.",
   "author": "DontDDoS",

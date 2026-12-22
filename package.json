@@ -1,6 +1,6 @@
 {
   "name": "grafana-metrics",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "description": "Show live Prometheus results from Grafana in Obsidian note properties and Bases tables",
   "main": "main.js",
   "scripts": {
