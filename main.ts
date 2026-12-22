@@ -56,12 +56,6 @@ interface MetricSnapshot {
 	timestamp: string;
 }
 
-interface GrafanaBridge {
-	datasourceUid?: (selector?: string | null) => Promise<string>;
-	queryGrafana?: (body: unknown) => Promise<Record<string, unknown>>;
-	refreshSeconds?: () => number;
-}
-
 const DEFAULT_MONITOR_REFRESH = 30;
 const DEFAULT_CREDENTIAL_FILE = "~/secrets/grafana.env";
 const PROMQL_PREFIX = "promql:";
@@ -304,12 +298,6 @@ async function readCredentialFile(filePath: string): Promise<string> {
 	return fsPromises.readFile(filePath, "utf8");
 }
 
-function getHomelabBridge(app: App): GrafanaBridge | null {
-	const plugins = (app as unknown as {
-		plugins?: { plugins?: Record<string, GrafanaBridge> };
-	}).plugins?.plugins;
-	return plugins?.["homelab-monitor"] ?? null;
-}
 export default class GrafanaMetricsPlugin extends Plugin {
 	settings: GrafanaMetricsSettings = {
 		monitor: {
@@ -641,8 +629,7 @@ export default class GrafanaMetricsPlugin extends Plugin {
 	}
 
 	private metricRefreshSeconds(): number {
-		const bridge = getHomelabBridge(this.app);
-		const seconds = bridge?.refreshSeconds?.() ?? this.settings.monitor.refreshInterval;
+		const seconds = this.settings.monitor.refreshInterval;
 		return Number.isFinite(seconds) && seconds > 0 ? seconds : DEFAULT_MONITOR_REFRESH;
 	}
 
@@ -883,11 +870,8 @@ export default class GrafanaMetricsPlugin extends Plugin {
 			if (pending) return pending;
 		}
 
-		const bridge = getHomelabBridge(this.app);
 		const request = (async (): Promise<MetricSnapshot> => {
-			const uid = bridge?.datasourceUid
-				? await bridge.datasourceUid(target.datasource)
-				: await this.datasourceUid(target.datasource);
+			const uid = await this.datasourceUid(target.datasource);
 			const body = {
 				from: "now-5m",
 				to: "now",
@@ -900,9 +884,7 @@ export default class GrafanaMetricsPlugin extends Plugin {
 					format: "time_series",
 				}],
 			};
-			const payload = bridge?.queryGrafana
-				? await bridge.queryGrafana(body)
-				: await this.grafanaRequest("POST", "/api/ds/query", body);
+			const payload = await this.grafanaRequest("POST", "/api/ds/query", body);
 			const wrapper = payload as { results?: Record<string, unknown> } | null;
 			const results = wrapper?.results && typeof wrapper.results === "object"
 				? wrapper.results
@@ -1095,7 +1077,7 @@ class GrafanaMetricsSettingTab extends PluginSettingTab {
 			},
 			{
 				name: "Grafana URL override",
-				desc: "Optional. Defaults to GRAFANA_URL from the credential file shared with Homelab Monitor.",
+				desc: "Optional. Defaults to GRAFANA_URL from the credential file.",
 				aliases: ["url", "address", "endpoint"],
 				control: {
 					type: "text",
@@ -1177,7 +1159,7 @@ class GrafanaMetricsSettingTab extends PluginSettingTab {
 
 		new Setting(containerEl)
 			.setName("Grafana URL override")
-			.setDesc("Optional. Defaults to GRAFANA_URL from the credential file shared with Homelab Monitor.")
+			.setDesc("Optional. Defaults to GRAFANA_URL from the credential file.")
 			.addText((text) => {
 				text.setPlaceholder("https://grafana.example.com")
 					.setValue(this.plugin.settings.monitor.grafanaUrl)
