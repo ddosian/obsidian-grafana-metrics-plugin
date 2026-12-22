@@ -4,7 +4,7 @@ import {
 	applyTemplateVariables,
 	matchMetricQuery,
 	validateExpressionStructure,
-} from "../metric-query";
+} from "../src/lib/metric-query";
 
 test("keeps pipes inside PromQL strings", () => {
 	const query = matchMetricQuery('promql:up{job=~"api|web"}');

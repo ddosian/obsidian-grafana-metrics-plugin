@@ -46,3 +46,15 @@ export function normalizeMetricStyle(raw: Partial<MetricStyle> | undefined): Met
 export function hasMetricStyle(style: MetricStyle): boolean {
 	return Boolean(style.icon || style.color || style.thresholds.length > 0);
 }
+
+export function normalizeMetricStyles(raw: unknown): Record<string, MetricStyle> {
+	const styles = Object.create(null) as Record<string, MetricStyle>;
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return styles;
+	for (const [name, value] of Object.entries(raw as Record<string, unknown>)) {
+		const key = name.trim().toLocaleLowerCase();
+		if (!key || !value || typeof value !== "object") continue;
+		const normalized = normalizeMetricStyle(value as Partial<MetricStyle>);
+		if (hasMetricStyle(normalized)) styles[key] = normalized;
+	}
+	return styles;
+}

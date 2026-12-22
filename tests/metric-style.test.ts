@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { normalizeMetricStyle } from "../metric-style";
+import { normalizeMetricStyle } from "../src/lib/metric-style";
 
 test("sorts thresholds and validates colours", () => {
 	const style = normalizeMetricStyle({

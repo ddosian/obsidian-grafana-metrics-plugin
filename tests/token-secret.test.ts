@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { LEGACY_SECRET_TOKEN_ID, recoverTokenSecretId } from "../token-secret";
+import { LEGACY_SECRET_TOKEN_ID, recoverTokenSecretId } from "../src/lib/token-secret";
 
 test("keeps a legacy token under the legacy secret ID", () => {
 	assert.equal(recoverTokenSecretId([LEGACY_SECRET_TOKEN_ID], "token-value"), LEGACY_SECRET_TOKEN_ID);
