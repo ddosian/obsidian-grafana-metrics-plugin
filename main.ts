@@ -1095,7 +1095,7 @@ class GrafanaMetricsSettingTab extends PluginSettingTab {
 		containerEl.classList.add("fd-settings");
 
 		new Setting(containerEl)
-			.setName("Grafana Metrics")
+			.setName("Connection")
 			.setHeading()
 			.setDesc(
 				"Set a property's value to promql:<expression> to show a live Prometheus result. Append |unit to label the value. Right-click the property to edit its icon, colour, and custom thresholds. Use $host for the note name and a datasource property to pick the Prometheus instance.",
