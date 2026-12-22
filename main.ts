@@ -123,11 +123,45 @@ function displayValue(value: unknown): string {
 }
 
 
+// Split the optional |unit options without breaking pipes inside PromQL
+// strings (for example regex alternation) or comments.
+function splitMetricSpec(spec: string): string[] {
+	const parts: string[] = [];
+	let start = 0;
+	let quote = "";
+	let comment = false;
+	for (let index = 0; index < spec.length; index += 1) {
+		const char = spec[index];
+		if (comment) {
+			if (char === "\n") comment = false;
+			continue;
+		}
+		if (quote) {
+			if (quote !== "`" && char === "\\") {
+				index += 1;
+			} else if (char === quote) {
+				quote = "";
+			}
+			continue;
+		}
+		if (char === '"' || char === "'" || char === "`") {
+			quote = char;
+		} else if (char === "#") {
+			comment = true;
+		} else if (char === "|") {
+			parts.push(spec.slice(start, index));
+			start = index + 1;
+		}
+	}
+	parts.push(spec.slice(start));
+	return parts;
+}
+
 function matchMetricQuery(value: string): MetricQuery | null {
 	const raw = value.trim();
 	if (!raw.toLocaleLowerCase().startsWith(PROMQL_PREFIX)) return null;
 	const spec = raw.slice(PROMQL_PREFIX.length);
-	const parts = spec.split("|");
+	const parts = splitMetricSpec(spec);
 	const expression = parts[0].trim();
 	let unit = "";
 	for (const part of parts.slice(1)) {
