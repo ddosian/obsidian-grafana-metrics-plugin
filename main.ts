@@ -338,7 +338,7 @@ export default class GrafanaMetricsPlugin extends Plugin {
 
 		this.startMetricTimer();
 		this.addCommand({
-			id: "refresh-grafana-metrics",
+			id: "refresh-metrics",
 			name: "Refresh Grafana metrics",
 			callback: () => this.refreshAllMetrics(),
 		});
