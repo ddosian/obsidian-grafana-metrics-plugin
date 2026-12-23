@@ -42,6 +42,32 @@
 	padding: 1px 2px;
 }
 
+/* Inline code and fenced blocks should size to their chip instead of filling
+   the surrounding line. */
+.fd-inline-metric {
+	display: inline-flex;
+	max-width: 100%;
+	vertical-align: middle;
+}
+
+.fd-inline-metric .fd-metric-host {
+	width: auto;
+	padding: 0;
+}
+
+.fd-metric-block {
+	display: block;
+	margin: 4px 0;
+}
+
+.fd-metric-block .fd-metric-host {
+	width: auto;
+}
+
+.fd-metric-block .fd-metric {
+	padding: 4px 8px;
+}
+
 .bases-table-cell .fd-metric-host {
 	width: 100%;
 	height: 100%;

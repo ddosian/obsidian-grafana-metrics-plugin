@@ -5,6 +5,7 @@ Grafana Metrics shows live Prometheus query results directly in Obsidian note pr
 ## Features
 
 - Show live Prometheus results in properties whose value starts with `promql:`.
+- Render metrics from inline code spans and `metric` code blocks in the note body.
 - Display metric chips in both the Properties panel and Bases table cells.
 - Right-click a Prometheus property to edit its icon, colour, and any number of custom thresholds.
 - Use Catppuccin Mocha colour presets or custom colour pickers.
@@ -41,6 +42,24 @@ Add `|range=<window>` (for example `|range=1h`) to request a range instead of an
 Expressions may be Unicode and multiline, and there is no fixed expression length limit. To keep a property pure PromQL, put options in frontmatter instead of the suffix: `promql-options: "range=6h|agg=sum"` applies to the whole note, and `<property>-options` applies to one property. Variables also support `${name}` for names containing dashes or dots; use `$$name` for a literal `$name`.
 
 Queries are checked for balanced brackets, quotes, and comments before they are sent, and validated against Prometheus's own parser through Grafana when that endpoint is available. Grafana remains the final authority for PromQL syntax.
+
+### Inline metrics
+
+The same `promql:` syntax works in the note body, so a metric can sit in a sentence, a Markdown table, or an embedded note:
+
+```markdown
+CPU is `promql:100 - avg(rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100|%` right now.
+```
+
+Fenced blocks also work with the `metric` or `promql-metric` language:
+
+````markdown
+```metric
+promql:sum(http_requests_total)|range=1h|agg=sum
+```
+````
+
+Inline and fenced metrics use the same options, variables, caching, stale-value handling, and Grafana links as properties. Note-level `promql-options` and `metric-options` apply; `<property>-options` does not, since there is no property. Their style key is `inline`, so right-click an inline chip to edit its icon, colour, and thresholds, or set it under the `inline` key when importing settings. Code spans inside fenced blocks are ignored, and escaped backticks (`` \` ``) do not start a metric.
 
 ```yaml
 requests: 'promql:sum(http_requests_total{job="api"});;sum(http_requests_total{job="worker"})|agg=sum|range=6h'
@@ -97,11 +116,13 @@ src/
     dom.ts             DOM and frontmatter helpers
     format.ts          Metric value formatting and aggregation
     grafana.ts         Grafana request helpers
+    inline-metric.ts   Markdown code span and fenced block parsing
     metric-query.ts    promql: property parsing and validation
     metric-style.ts    Metric style normalization
     skills.ts          Built-in agent skills and their install plan
     token-secret.ts    Secret storage migration helpers
   ui/
+    live-preview.ts    CodeMirror extension for metrics in live preview
     metric-style-modal.ts
     settings-import-modal.ts
     settings-tab.ts

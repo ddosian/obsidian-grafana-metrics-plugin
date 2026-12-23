@@ -18,6 +18,8 @@
   "author": "DontDDoS",
   "license": "MIT",
   "devDependencies": {
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.43.13",
     "@types/node": "^20.11.0",
     "esbuild": "^0.20.0",
     "eslint": "^9.39.5",
