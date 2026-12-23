@@ -61,6 +61,7 @@ import {
 } from "./settings";
 import {
 	DATASOURCE_PROPERTY_NAME,
+	INLINE_METRIC_STYLE,
 	MAX_CONCURRENT_REQUESTS,
 	REFRESH_PROPERTY_NAMES,
 	type BasesTableView,
@@ -68,6 +69,7 @@ import {
 	type MetricSnapshot,
 	type MetricTarget,
 } from "./types";
+import { createInlineMetricExtension } from "./ui/live-preview";
 import { MetricStyleModal } from "./ui/metric-style-modal";
 import { GrafanaMetricsSettingTab } from "./ui/settings-tab";
 
@@ -107,6 +109,15 @@ export default class GrafanaMetricsPlugin extends Plugin {
 		this.addSettingTab(new GrafanaMetricsSettingTab(this.app, this));
 
 		this.startMetricTimer();
+		this.registerMarkdownPostProcessor((el, ctx) => {
+			this.renderInlineMetricsInPreview(el, ctx.sourcePath);
+		});
+		for (const language of ["metric", "promql-metric"]) {
+			this.registerMarkdownCodeBlockProcessor(language, (source, el, ctx) => {
+				this.renderInlineMetricBlock(el, ctx.sourcePath, source);
+			});
+		}
+		this.registerEditorExtension(createInlineMetricExtension(this));
 		this.addCommand({
 			id: "refresh-metrics",
 			name: "Refresh metrics",
@@ -121,13 +132,22 @@ export default class GrafanaMetricsPlugin extends Plugin {
 				if (!(target instanceof Element)) return;
 				const propertyEl = target.closest<HTMLElement>(".metadata-property[data-property-key]");
 				const propertyName = propertyEl?.dataset.propertyKey?.trim();
-				if (!propertyEl || !propertyName) return;
-				const file = this.getFileForElement(propertyEl);
-				if (!file) return;
-				if (!this.metricQuery(file, propertyName, this.getPropertyValue(file, propertyName))) return;
+				if (propertyEl && propertyName) {
+					const file = this.getFileForElement(propertyEl);
+					const value = file ? this.getPropertyValue(file, propertyName) : "";
+					if (file && this.metricQuery(file, propertyName, value)) {
+						event.preventDefault();
+						event.stopPropagation();
+						this.openMetricContextMenu(event, propertyName);
+						return;
+					}
+				}
+				const metricHost = target.closest<HTMLElement>(".fd-metric-host[data-metric-property]");
+				const styleKey = metricHost?.dataset.metricProperty?.trim();
+				if (!metricHost || !styleKey) return;
 				event.preventDefault();
 				event.stopPropagation();
-				this.openMetricContextMenu(event, propertyName);
+				this.openMetricContextMenu(event, styleKey);
 			},
 			true,
 		);
@@ -174,6 +194,13 @@ export default class GrafanaMetricsPlugin extends Plugin {
 				el.classList.remove("fd-has-metric");
 			});
 		activeDocument.querySelectorAll(".fd-metric-host").forEach((el) => el.remove());
+		activeDocument.querySelectorAll<HTMLElement>(".fd-inline-metric[data-metric-raw]").forEach((el) => {
+			// The editor removes its own widgets when the extension unloads.
+			if (el.closest(".cm-editor")) return;
+			const code = document.createElement("code");
+			code.textContent = el.dataset.metricRaw ?? "";
+			el.replaceWith(code);
+		});
 	}
 
 	async loadSettings(): Promise<void> {
@@ -518,6 +545,7 @@ export default class GrafanaMetricsPlugin extends Plugin {
 			valueEl.querySelector(":scope > .fd-metric-host")?.remove();
 		});
 		this.refreshBaseMetrics();
+		this.refreshMetricWidgets();
 	}
 
 	private refreshBaseMetrics(): void {
@@ -632,17 +660,26 @@ export default class GrafanaMetricsPlugin extends Plugin {
 		return key ? displayValue(frontmatter[key]) : "";
 	}
 
-	private metricQuery(file: TFile, propertyName: string, rawValue: string): MetricQuery | null {
+	private metricOptions(file: TFile, propertyName?: string): string {
 		const frontmatter =
 			this.app.metadataCache.getFileCache(file)?.frontmatter ?? {};
-		const options = ["promql-options", "metric-options", `${propertyName}-options`]
+		const names = ["promql-options", "metric-options"];
+		if (propertyName) names.push(`${propertyName}-options`);
+		return names
 			.map((name) => {
 				const key = findKey(frontmatter, name);
 				return key ? displayValue(frontmatter[key]).trim() : "";
 			})
 			.filter(Boolean)
 			.join("|");
-		return matchMetricQuery(rawValue, options);
+	}
+
+	private metricQuery(file: TFile, propertyName: string, rawValue: string): MetricQuery | null {
+		return matchMetricQuery(rawValue, this.metricOptions(file, propertyName));
+	}
+
+	private metricQueryForSpec(file: TFile, spec: string): MetricQuery | null {
+		return matchMetricQuery(spec, this.metricOptions(file));
 	}
 
 	private metricStyle(propertyName: string): MetricStyle {
@@ -793,17 +830,59 @@ export default class GrafanaMetricsPlugin extends Plugin {
 			if (!valueEl) return;
 			const property = host.dataset.metricProperty ?? "";
 			const path = host.dataset.notePath ?? "";
+			const spec = host.dataset.metricSpec ?? "";
 			const file = path ? this.app.vault.getAbstractFileByPath(path) : null;
-			const query = file instanceof TFile && property
-				? this.metricQuery(file, property, this.getPropertyValue(file, property))
+			const query = file instanceof TFile
+				? spec
+					? this.metricQueryForSpec(file, spec)
+					: property
+						? this.metricQuery(file, property, this.getPropertyValue(file, property))
+						: null
 				: null;
 			if (!query || !(file instanceof TFile)) {
 				valueEl.classList.remove("fd-has-metric");
 				host.remove();
 				return;
 			}
-			this.renderMetric(valueEl, file, property, query);
+			this.renderMetric(valueEl, file, property, query, spec);
 		});
+	}
+
+	private renderInlineMetricsInPreview(el: HTMLElement, sourcePath: string): void {
+		const file = this.app.vault.getAbstractFileByPath(sourcePath);
+		if (!(file instanceof TFile)) return;
+		el.querySelectorAll("code").forEach((code) => {
+			if (code.closest("pre")) return;
+			const spec = code.textContent?.trim() ?? "";
+			if (!this.metricQueryForSpec(file, spec)) return;
+			const wrapper = el.createSpan({ cls: "fd-inline-metric" });
+			code.replaceWith(wrapper);
+			this.renderInlineMetric(wrapper, file, spec);
+		});
+	}
+
+	private renderInlineMetricBlock(el: HTMLElement, sourcePath: string, source: string): void {
+		const spec = source.trim();
+		const file = this.app.vault.getAbstractFileByPath(sourcePath);
+		if (file instanceof TFile && this.metricQueryForSpec(file, spec)) {
+			el.addClass("fd-metric-block");
+			this.renderInlineMetric(el, file, spec);
+			return;
+		}
+		// Not a metric spec: keep the block readable instead of leaving it empty.
+		const pre = el.createEl("pre");
+		const code = pre.createEl("code");
+		code.textContent = source;
+		el.replaceChildren(pre);
+	}
+
+	// Used by the Markdown post processor, the code block processors, and the
+	// live preview editor extension.
+	renderInlineMetric(wrapper: HTMLElement, file: TFile, spec: string): void {
+		const query = this.metricQueryForSpec(file, spec);
+		if (!query) return;
+		wrapper.dataset.metricRaw = spec;
+		this.renderMetric(wrapper, file, INLINE_METRIC_STYLE, query, spec);
 	}
 
 	private renderUnavailableMetric(valueEl: HTMLElement, message: string): void {
@@ -815,7 +894,7 @@ export default class GrafanaMetricsPlugin extends Plugin {
 		this.paintMetric(host, "metric", null, null, "error", message);
 	}
 
-	private renderMetric(valueEl: HTMLElement, file: TFile, propertyName: string, query: MetricQuery): void {
+	private renderMetric(valueEl: HTMLElement, file: TFile, propertyName: string, query: MetricQuery, spec = ""): void {
 		valueEl.classList.add("fd-has-metric");
 		let found = valueEl.querySelector<HTMLElement>(":scope > .fd-metric-host");
 		if (!found) {
@@ -828,6 +907,8 @@ export default class GrafanaMetricsPlugin extends Plugin {
 		host.dataset.metricProperty = propertyName;
 		host.dataset.notePath = file.path;
 		host.dataset.cacheKey = cacheKey;
+		if (spec) host.dataset.metricSpec = spec;
+		else delete host.dataset.metricSpec;
 
 		if (!Platform.isDesktop) {
 			this.paintMetric(host, propertyName, query, null, "error", "Live metrics are available on desktop only", link);

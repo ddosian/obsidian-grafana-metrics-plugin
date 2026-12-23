@@ -31,4 +31,5 @@ export interface BasesTableView {
 
 export const DATASOURCE_PROPERTY_NAME = "datasource";
 export const REFRESH_PROPERTY_NAMES = ["refresh", "refreshInterval"];
+export const INLINE_METRIC_STYLE = "inline";
 export const MAX_CONCURRENT_REQUESTS = 4;
